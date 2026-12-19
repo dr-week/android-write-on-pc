@@ -3,7 +3,9 @@
 Adapted from the keystroke cadence principles in pc-style/typesim:
 - Randomized inter-character delays scaled to a target WPM
 - Natural thinking pauses after commas/clauses, sentence endings, and newlines
-- Smart text sanitizer (curly quotes, em-dashes, non-breaking spaces, emoji stripping)
+- Smart text sanitizer (curly quotes, dashes, fractions, math symbols, Latin
+  transliterations, emoji/surrogate stripping)
+- Thread-safe PynputKeyboardBackend lock + optional Shift+Enter for chat apps
 - Live queue sentence preview and duplicate double-tap suppression
 - Thread-safe queue, pause/resume, countdown delay, and instant clear/stop
 - Silent global hotkeys on Windows (Ctrl+Alt+P to pause/resume, Ctrl+Alt+X to clear)
@@ -23,8 +25,11 @@ from typing import Callable, Deque, Optional, Protocol
 
 logger = logging.getLogger("android_write_on_pc")
 
-# Smart punctuation & typography replacements for clean physical-keyboard output
+# Smart punctuation, typography, math, currency, and non-NFKD Latin replacements
+# Checked BEFORE NFKD decomposition so negated operators (≠) or fractions (½)
+# never lose their slash/stroke and flip meaning.
 SMART_CHAR_MAP: dict[str, str] = {
+    # Quotes & primes
     "\u2018": "'",  # ‘
     "\u2019": "'",  # ’
     "\u201a": "'",  # ‚
@@ -38,15 +43,71 @@ SMART_CHAR_MAP: dict[str, str] = {
     "\u2033": '"',  # ″ (double prime)
     "\u00ab": '"',  # «
     "\u00bb": '"',  # »
+    # Dashes & hyphens
     "\u2013": "-",  # – (en-dash)
     "\u2014": "--",  # — (em-dash)
     "\u2015": "--",  # ― (horizontal bar)
     "\u2212": "-",  # − (minus sign)
     "\u2010": "-",  # ‐ (hyphen)
     "\u2011": "-",  # ‑ (non-breaking hyphen)
+    # Ellipsis, bullets, slashes
     "\u2026": "...",  # … (ellipsis)
     "\u2022": "*",  # • (bullet)
     "\u00b7": "*",  # · (middle dot)
+    "\u2044": "/",  # ⁄ (fraction slash)
+    "\u2215": "/",  # ∕ (division slash)
+    # Vulgar fractions (explicit so 1½ -> 1 1/2 or ½ -> 1/2 instead of "12")
+    "\u00bc": "1/4",
+    "\u00bd": "1/2",
+    "\u00be": "3/4",
+    "\u2153": "1/3",
+    "\u2154": "2/3",
+    "\u2155": "1/5",
+    "\u2156": "2/5",
+    "\u2157": "3/5",
+    "\u2158": "4/5",
+    "\u2159": "1/6",
+    "\u215a": "5/6",
+    "\u215b": "1/8",
+    "\u215c": "3/8",
+    "\u215d": "5/8",
+    "\u215e": "7/8",
+    # Math & arrows
+    "\u00d7": "x",  # ×
+    "\u00f7": "/",  # ÷
+    "\u2260": "!=",  # ≠ (MUST be before NFKD so it doesn't become "=")
+    "\u2264": "<=",  # ≤
+    "\u2265": ">=",  # ≥
+    "\u00b1": "+/-",  # ±
+    "\u2248": "~=",  # ≈
+    "\u226e": "!<",  # ≮
+    "\u226f": "!>",  # ≯
+    "\u2192": "->",  # →
+    "\u2190": "<-",  # ←
+    "\u2194": "<->",  # ↔
+    "\u21d2": "=>",  # ⇒
+    # Currency & common symbols
+    "\u20ac": "EUR ",  # €
+    "\u00a3": "GBP ",  # £
+    "\u00a5": "JPY ",  # ¥
+    "\u00a9": "(c)",  # ©
+    "\u00ae": "(R)",  # ®
+    "\u2122": "(TM)",  # ™
+    "\u00b0": " deg",  # °
+    # Non-decomposable European Latin letters
+    "\u00df": "ss",  # ß
+    "\u00e6": "ae",  # æ
+    "\u00c6": "AE",  # Æ
+    "\u00f8": "o",  # ø
+    "\u00d8": "O",  # Ø
+    "\u0142": "l",  # ł
+    "\u0141": "L",  # Ł
+    "\u0111": "d",  # đ
+    "\u0110": "D",  # Đ
+    "\u0131": "i",  # ı
+    "\u0153": "oe",  # œ
+    "\u0152": "OE",  # Œ
+    # Spaces & zero-width invisibles
     "\u00a0": " ",  # non-breaking space
     "\u202f": " ",  # narrow no-break space
     "\u2009": " ",  # thin space
@@ -54,6 +115,7 @@ SMART_CHAR_MAP: dict[str, str] = {
     "\u200b": "",  # zero-width space
     "\u200c": "",  # zero-width non-joiner
     "\u200d": "",  # zero-width joiner
+    "\u20e3": "",  # combining enclosing keycap
     "\ufeff": "",  # BOM / zero-width no-break space
     "\ufe0f": "",  # emoji variation selector-16
     "\ufe0e": "",  # text variation selector-15
@@ -61,17 +123,22 @@ SMART_CHAR_MAP: dict[str, str] = {
 
 
 def sanitize_text_for_keyboard(text: str, *, ascii_clean: bool = True) -> str:
-    """Normalize line breaks, convert smart quotes/dashes, and strip emojis.
+    """Normalize line breaks, convert smart quotes/dashes/symbols, and strip emojis.
 
     Ensures text copied from websites, Docs, or Notes apps types cleanly via
     OS-level keyboard events without dropped or mangled characters.
+    Always strips lone UTF-16 surrogates even when `ascii_clean=False`.
     """
     if not text:
         return ""
 
-    # 1. Normalize Windows/Mac/Unicode line breaks cleanly to \n (mapped to Enter key)
+    # 1. Strip lone UTF-16 surrogates (can arrive via malformed JSON escapes)
+    # and normalize Windows/Mac/Unicode line breaks cleanly to \n
+    cleaned_raw = "".join(
+        ch for ch in text if not (0xD800 <= ord(ch) <= 0xDFFF)
+    )
     normalized = (
-        text.replace("\r\n", "\n")
+        cleaned_raw.replace("\r\n", "\n")
         .replace("\r", "\n")
         .replace("\u2028", "\n")  # Unicode line separator
         .replace("\u2029", "\n\n")  # Unicode paragraph separator
@@ -89,19 +156,14 @@ def sanitize_text_for_keyboard(text: str, *, ascii_clean: bool = True) -> str:
             out.append(SMART_CHAR_MAP[ch])
             continue
         code = ord(ch)
-        # Standard printable ASCII passes straight through
         if 32 <= code <= 126:
             out.append(ch)
             continue
-        # Control characters other than \n and \t are dropped
         cat = unicodedata.category(ch)
         if cat.startswith("C"):
             continue
-        # Drop emojis and pictographic / astral symbols (U+10000+ or So category)
         if code > 0xFFFF or cat == "So":
             continue
-        # Attempt NFKD decomposition for accented Latin letters (e.g., é -> e, ñ -> n)
-        # so standard US/English Windows keyboard layouts never stall on dead keys
         decomposed = unicodedata.normalize("NFKD", ch)
         ascii_piece = "".join(
             SMART_CHAR_MAP.get(c, c)
@@ -158,19 +220,20 @@ def get_neighbor_key(char: str, rng: random.Random | None = None) -> Optional[st
 class KeyboardBackend(Protocol):
     """Protocol for OS-level keystroke emission (injectable for headless tests)."""
 
-    def type_char(self, char: str) -> None: ...
+    def type_char(self, char: str, *, shift_enter: bool = False) -> None: ...
 
     def press_key(self, key_name: str, count: int = 1) -> None: ...
 
 
 class PynputKeyboardBackend:
-    """OS-level keyboard backend using pynput.keyboard.Controller."""
+    """Thread-safe OS-level keyboard backend using pynput.keyboard.Controller."""
 
     def __init__(self) -> None:
         from pynput.keyboard import Controller, Key
 
         self._controller = Controller()
         self._Key = Key
+        self._io_lock = threading.Lock()
         self._special_keys = {
             "backspace": Key.backspace,
             "enter": Key.enter,
@@ -186,24 +249,35 @@ class PynputKeyboardBackend:
             "end": Key.end,
         }
 
-    def type_char(self, char: str) -> None:
-        if char == "\n":
-            self._controller.press(self._Key.enter)
-            self._controller.release(self._Key.enter)
-        elif char == "\t":
-            self._controller.press(self._Key.tab)
-            self._controller.release(self._Key.tab)
-        else:
-            self._controller.type(char)
+    def type_char(self, char: str, *, shift_enter: bool = False) -> None:
+        with self._io_lock:
+            if char == "\n":
+                if shift_enter:
+                    self._controller.press(self._Key.shift)
+                    try:
+                        self._controller.press(self._Key.enter)
+                        self._controller.release(self._Key.enter)
+                    finally:
+                        self._controller.release(self._Key.shift)
+                else:
+                    self._controller.press(self._Key.enter)
+                    self._controller.release(self._Key.enter)
+            elif char == "\t":
+                self._controller.press(self._Key.tab)
+                self._controller.release(self._Key.tab)
+            else:
+                self._controller.type(char)
 
     def press_key(self, key_name: str, count: int = 1) -> None:
         key = self._special_keys.get(key_name.lower())
         if key is None:
             raise ValueError(f"Unsupported special key: {key_name}")
-        for idx in range(max(1, count)):
-            self._controller.press(key)
-            self._controller.release(key)
-            if idx + 1 < count:
+        total = max(1, count)
+        for idx in range(total):
+            with self._io_lock:
+                self._controller.press(key)
+                self._controller.release(key)
+            if idx + 1 < total:
                 time.sleep(0.012)
 
 
@@ -215,10 +289,14 @@ class DryRunKeyboardBackend:
         self.buffer: list[str] = []
         self._lock = threading.Lock()
 
-    def type_char(self, char: str) -> None:
+    def type_char(self, char: str, *, shift_enter: bool = False) -> None:
         with self._lock:
-            self.events.append(char)
-            self.buffer.append(char)
+            if char == "\n" and shift_enter:
+                self.events.append("<shift+enter>")
+                self.buffer.append("\n")
+            else:
+                self.events.append(char)
+                self.buffer.append(char)
 
     def press_key(self, key_name: str, count: int = 1) -> None:
         key = key_name.lower()
@@ -248,7 +326,7 @@ class CadenceConfig:
     punctuation_pauses: bool = True
     typo_rate: float = 0.0  # 0.0 disables typos by default; e.g. 0.02 = 2%
     clean_text: bool = True
-    # Reference baseline at 65 WPM (~92 ms average base keystroke interval)
+    shift_enter_newlines: bool = False
     sentence_pause_ms: tuple[int, int] = (420, 1150)
     clause_pause_ms: tuple[int, int] = (160, 420)
     newline_pause_ms: tuple[int, int] = (600, 1500)
@@ -275,7 +353,6 @@ def extract_live_preview(text: str, index: int, max_len: int = 64) -> str:
         return ""
     idx = max(0, min(index, len(text) - 1))
 
-    # Find start of current sentence or line
     sent_start = 0
     for pos in range(idx - 1, -1, -1):
         if text[pos] == "\n":
@@ -285,7 +362,6 @@ def extract_live_preview(text: str, index: int, max_len: int = 64) -> str:
             sent_start = pos + 2
             break
 
-    # Find end of current sentence or line
     sent_end = len(text)
     for pos in range(idx, len(text)):
         if text[pos] == "\n":
@@ -297,14 +373,12 @@ def extract_live_preview(text: str, index: int, max_len: int = 64) -> str:
 
     snippet = text[sent_start:sent_end].replace("\n", " ").replace("\t", " ").strip()
     if not snippet:
-        # Fallback window around cursor if cursor is currently on blank lines
         win_start = max(0, idx - 15)
         snippet = text[win_start : win_start + max_len].replace("\n", " ↵ ").strip()
 
     if len(snippet) <= max_len:
         return snippet
 
-    # Center window around relative cursor position inside long sentences
     rel = max(0, idx - sent_start)
     half = max_len // 2
     start = max(0, min(rel - half + 8, len(snippet) - max_len))
@@ -330,7 +404,6 @@ def compute_char_delay_seconds(
     mean_char_sec = 12.0 / wpm
     base_sec = mean_char_sec * picker.uniform(0.45, 1.15)
 
-    # Shifted characters / uppercase take slightly longer than lowercase letters
     if char.isupper() or char in '!@#$%^&*()_+{}|:"<>?~':
         base_sec *= picker.uniform(1.08, 1.28)
 
@@ -371,11 +444,16 @@ class TypingEngine:
 
         self._lock = threading.RLock()
         self._wake_event = threading.Event()
+        self._resume_event = threading.Event()
+        self._resume_event.set()  # unpaused initially
+
         self._queue: Deque[TypingJob] = deque()
         self._config = CadenceConfig()
+        self._pause_listeners: list[Callable[[bool], None]] = []
 
         self._paused = False
         self._abort_current = False
+        self._clear_generation = 0
         self._shutdown = False
         self._next_job_id = 1
 
@@ -402,6 +480,20 @@ class TypingEngine:
     def backend(self) -> KeyboardBackend:
         return self._backend
 
+    def add_pause_listener(self, callback: Callable[[bool], None]) -> None:
+        """Register a listener invoked with `paused: bool` whenever pause state changes."""
+        with self._lock:
+            self._pause_listeners.append(callback)
+
+    def _notify_pause_listeners(self, paused: bool) -> None:
+        with self._lock:
+            listeners = list(self._pause_listeners)
+        for cb in listeners:
+            try:
+                cb(paused)
+            except Exception:
+                logger.debug("Pause listener callback failed", exc_info=True)
+
     def enqueue(
         self,
         text: str,
@@ -411,6 +503,7 @@ class TypingEngine:
         punctuation_pauses: Optional[bool] = None,
         typo_rate: Optional[float] = None,
         clean_text: Optional[bool] = None,
+        shift_enter_newlines: Optional[bool] = None,
     ) -> dict:
         """Clean smart punctuation/emojis, guard double-taps, and enqueue text."""
         with self._lock:
@@ -419,6 +512,7 @@ class TypingEngine:
                 punctuation_pauses=punctuation_pauses,
                 typo_rate=typo_rate,
                 clean_text=clean_text,
+                shift_enter_newlines=shift_enter_newlines,
             )
             use_cleaner = self._config.clean_text
 
@@ -429,7 +523,9 @@ class TypingEngine:
             status["deduplicated"] = False
             return status
 
-        payload_hash = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()
+        payload_hash = hashlib.sha256(
+            cleaned.encode("utf-8", errors="replace")
+        ).hexdigest()
         now = time.monotonic()
 
         with self._lock:
@@ -454,7 +550,12 @@ class TypingEngine:
             self._next_job_id += 1
             self._queue.append(job)
             if not self._paused and self._state == "idle":
-                self._state = "countdown" if job.countdown_sec > 0 else "typing"
+                if job.countdown_sec > 0:
+                    self._state = "countdown"
+                    self._countdown_remaining = job.countdown_sec
+                else:
+                    self._state = "typing"
+                    self._countdown_remaining = 0.0
             self._wake_event.set()
             status = self.status()
             status["cleaned_chars"] = len(cleaned)
@@ -468,6 +569,7 @@ class TypingEngine:
         punctuation_pauses: Optional[bool] = None,
         typo_rate: Optional[float] = None,
         clean_text: Optional[bool] = None,
+        shift_enter_newlines: Optional[bool] = None,
     ) -> dict:
         with self._lock:
             self._apply_settings_locked(
@@ -475,6 +577,7 @@ class TypingEngine:
                 punctuation_pauses=punctuation_pauses,
                 typo_rate=typo_rate,
                 clean_text=clean_text,
+                shift_enter_newlines=shift_enter_newlines,
             )
             return self.status()
 
@@ -485,6 +588,7 @@ class TypingEngine:
         punctuation_pauses: Optional[bool] = None,
         typo_rate: Optional[float] = None,
         clean_text: Optional[bool] = None,
+        shift_enter_newlines: Optional[bool] = None,
     ) -> None:
         if wpm is not None:
             self._config.wpm = int(wpm)
@@ -494,29 +598,48 @@ class TypingEngine:
             self._config.typo_rate = float(typo_rate)
         if clean_text is not None:
             self._config.clean_text = bool(clean_text)
+        if shift_enter_newlines is not None:
+            self._config.shift_enter_newlines = bool(shift_enter_newlines)
         self._config.clamp()
 
     def set_paused(self, paused: Optional[bool] = None) -> dict:
         """Pause, resume, or toggle (when `paused` is None)."""
         with self._lock:
+            prev = self._paused
             if paused is None:
                 self._paused = not self._paused
             else:
                 self._paused = bool(paused)
-            if self._paused and self._state in ("typing", "countdown"):
-                self._state = "paused"
-            elif not self._paused and self._state == "paused":
-                has_work = self._active_job_total > 0 or len(self._queue) > 0
-                self._state = "typing" if has_work else "idle"
+            if self._paused:
+                self._resume_event.clear()
+                if self._state in ("typing", "countdown"):
+                    self._state = "paused"
+            else:
+                self._resume_event.set()
+                if self._state == "paused":
+                    has_work = self._active_job_total > 0 or len(self._queue) > 0
+                    if self._countdown_remaining > 0:
+                        self._state = "countdown"
+                    else:
+                        self._state = "typing" if has_work else "idle"
             self._wake_event.set()
-            return self.status()
+            changed = self._paused != prev
+            new_paused = self._paused
+            status = self.status()
+
+        if changed:
+            self._notify_pause_listeners(new_paused)
+        return status
 
     def clear(self) -> dict:
         """Abort active typing immediately, clear all queued jobs, and unpause."""
         with self._lock:
+            prev_paused = self._paused
             self._queue.clear()
             self._abort_current = True
+            self._clear_generation += 1
             self._paused = False
+            self._resume_event.set()
             self._countdown_remaining = 0.0
             self._active_job_text = ""
             self._active_job_total = 0
@@ -524,7 +647,11 @@ class TypingEngine:
             self._last_enqueue_hash = None
             self._state = "idle"
             self._wake_event.set()
-            return self.status()
+            status = self.status()
+
+        if prev_paused:
+            self._notify_pause_listeners(False)
+        return status
 
     def press_special_key(self, key_name: str, count: int = 1) -> dict:
         """Immediately send a special key (e.g., backspace, enter, tab)."""
@@ -552,6 +679,7 @@ class TypingEngine:
                 "punctuation_pauses": self._config.punctuation_pauses,
                 "typo_rate": round(self._config.typo_rate, 3),
                 "clean_text": self._config.clean_text,
+                "shift_enter_newlines": self._config.shift_enter_newlines,
                 "queued_jobs": len(self._queue),
                 "remaining_chars": remaining_active + queued_chars,
                 "active_job_total": self._active_job_total,
@@ -566,53 +694,67 @@ class TypingEngine:
             self._shutdown = True
             self._queue.clear()
             self._abort_current = True
+            self._clear_generation += 1
             self._paused = False
+            self._resume_event.set()
             self._wake_event.set()
         self._worker.join(timeout=timeout)
 
-    def _sleep_interruptible(self, duration: float) -> bool:
+    def _sleep_interruptible(self, duration: float, job_gen: int) -> bool:
         """Sleep in short slices so pause/clear take effect within ~25 ms."""
         remaining = max(0.0, duration)
         while True:
             with self._lock:
-                if self._shutdown or self._abort_current:
+                if (
+                    self._shutdown
+                    or self._abort_current
+                    or self._clear_generation != job_gen
+                ):
                     return False
                 paused = self._paused
             if paused:
-                if not self._wait_while_paused():
+                if not self._wait_while_paused(job_gen):
                     return False
-                return True
+                continue
             if remaining <= 0:
                 return True
             chunk = min(0.025, remaining)
             self._sleep(chunk)
             remaining -= chunk
 
-    def _wait_while_paused(self) -> bool:
-        """Block while paused. Returns False if aborted or shut down."""
+    def _wait_while_paused(self, job_gen: int) -> bool:
+        """Block on resume event while paused (zero CPU spin even with no-op sleep)."""
         while True:
             with self._lock:
-                if self._shutdown or self._abort_current:
+                if (
+                    self._shutdown
+                    or self._abort_current
+                    or self._clear_generation != job_gen
+                ):
                     return False
                 if not self._paused:
                     return True
                 self._state = "paused"
-            self._sleep(0.03)
+            self._resume_event.wait(timeout=0.05)
 
-    def _run_countdown(self, seconds: float) -> bool:
+    def _run_countdown(self, seconds: float, job_gen: int) -> bool:
         if seconds <= 0:
             return True
         remaining = float(seconds)
         while True:
             with self._lock:
-                if self._shutdown or self._abort_current:
+                if (
+                    self._shutdown
+                    or self._abort_current
+                    or self._clear_generation != job_gen
+                ):
                     self._countdown_remaining = 0.0
                     return False
                 paused = self._paused
                 if paused:
                     self._state = "paused"
             if paused:
-                if not self._wait_while_paused():
+                if not self._wait_while_paused(job_gen):
                     return False
                 continue
 
@@ -638,45 +780,60 @@ class TypingEngine:
                     self._active_job_text = ""
                     self._active_job_total = 0
                     self._active_job_typed = 0
+                    self._countdown_remaining = 0.0
                     self._wake_event.clear()
                     job = None
+                    job_gen = self._clear_generation
                 else:
                     job = self._queue.popleft()
                     self._abort_current = False
+                    job_gen = self._clear_generation
                     self._active_job_text = job.text
                     self._active_job_total = len(job.text)
                     self._active_job_typed = 0
-                    self._state = "paused" if self._paused else "typing"
+                    if self._paused:
+                        self._state = "paused"
+                    elif job.countdown_sec > 0:
+                        self._state = "countdown"
+                        self._countdown_remaining = job.countdown_sec
+                    else:
+                        self._state = "typing"
+                        self._countdown_remaining = 0.0
 
             if job is None:
                 self._wake_event.wait(timeout=0.25)
                 continue
 
             try:
-                self._execute_job(job)
+                self._execute_job(job, job_gen)
             except Exception:  # pragma: no cover - keep daemon alive on OS hiccups
                 logger.exception("Error while typing job %s", job.job_id)
             finally:
                 with self._lock:
-                    self._active_job_text = ""
-                    self._active_job_total = 0
-                    self._active_job_typed = 0
-                    self._countdown_remaining = 0.0
-                    if not self._queue:
-                        self._state = "paused" if self._paused else "idle"
+                    if self._clear_generation == job_gen:
+                        self._active_job_text = ""
+                        self._active_job_total = 0
+                        self._active_job_typed = 0
+                        self._countdown_remaining = 0.0
+                        if not self._queue:
+                            self._state = "paused" if self._paused else "idle"
 
-    def _execute_job(self, job: TypingJob) -> None:
+    def _execute_job(self, job: TypingJob, job_gen: int) -> None:
         if job.countdown_sec > 0:
-            if not self._run_countdown(job.countdown_sec):
+            if not self._run_countdown(job.countdown_sec, job_gen):
                 return
 
         text = job.text
         length = len(text)
         for idx, char in enumerate(text):
-            if not self._wait_while_paused():
+            if not self._wait_while_paused(job_gen):
                 return
             with self._lock:
-                if self._shutdown or self._abort_current:
+                if (
+                    self._shutdown
+                    or self._abort_current
+                    or self._clear_generation != job_gen
+                ):
                     return
                 self._state = "typing"
                 cfg = CadenceConfig(
@@ -684,6 +841,7 @@ class TypingEngine:
                     punctuation_pauses=self._config.punctuation_pauses,
                     typo_rate=self._config.typo_rate,
                     clean_text=self._config.clean_text,
+                    shift_enter_newlines=self._config.shift_enter_newlines,
                 )
 
             next_char = text[idx + 1] if idx + 1 < length else None
@@ -696,24 +854,32 @@ class TypingEngine:
                 wrong = get_neighbor_key(char, rng=self._rng)
                 if wrong:
                     self._backend.type_char(wrong)
+                    aborted = not self._sleep_interruptible(
+                        compute_char_delay_seconds(wrong, char, cfg, rng=self._rng),
+                        job_gen,
+                    )
+                    if not aborted:
+                        aborted = not self._sleep_interruptible(
+                            self._rng.uniform(0.12, 0.32), job_gen
+                        )
+                    # Always remove the injected wrong character even if cleared mid-typo
+                    self._backend.press_key("backspace", count=1)
+                    if aborted:
+                        return
                     if not self._sleep_interruptible(
-                        compute_char_delay_seconds(wrong, char, cfg, rng=self._rng)
+                        self._rng.uniform(0.05, 0.14), job_gen
                     ):
                         return
-                    if not self._sleep_interruptible(self._rng.uniform(0.12, 0.32)):
-                        return
-                    self._backend.press_key("backspace", count=1)
-                    if not self._sleep_interruptible(self._rng.uniform(0.05, 0.14)):
-                        return
 
-            self._backend.type_char(char)
+            self._backend.type_char(char, shift_enter=cfg.shift_enter_newlines)
             with self._lock:
-                self._active_job_typed = idx + 1
+                if self._clear_generation == job_gen and not self._abort_current:
+                    self._active_job_typed = idx + 1
                 self._total_typed_chars += 1
 
             if idx + 1 < length:
                 delay = compute_char_delay_seconds(char, next_char, cfg, rng=self._rng)
-                if not self._sleep_interruptible(delay):
+                if not self._sleep_interruptible(delay, job_gen):
                     return
 
 

@@ -1,10 +1,11 @@
-"""Unit and HTTP integration tests for Android-Write-on-PC."""
+"""Fast unit, concurrency, security, and HTTP API tests for Android-Write-on-PC."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
 import random
+import socket
 import tempfile
 import threading
 import time
@@ -35,7 +36,7 @@ def wait_until(predicate, timeout: float = 3.0) -> bool:
     while time.monotonic() < deadline:
         if predicate():
             return True
-        time.sleep(0.015)
+        time.sleep(0.01)
     return predicate()
 
 
@@ -51,6 +52,15 @@ class TextCleanerAndPreviewTests(unittest.TestCase):
             cleaned,
             '"Hello world" -- testing \'curly\' quotes... \n\n* Second paragraph - cafe resume!',
         )
+
+    def test_fractions_math_currency_latin_and_lone_surrogates(self) -> None:
+        self.assertEqual(sanitize_text_for_keyboard("½ cup and ¾ inch"), "1/2 cup and 3/4 inch")
+        self.assertEqual(sanitize_text_for_keyboard("4 ≠ 5, 2 × 3 ≤ 7 ≥ 1"), "4 != 5, 2 x 3 <= 7 >= 1")
+        self.assertEqual(sanitize_text_for_keyboard("Straße, Søren, Łódź"), "Strasse, Soren, Lodz")
+        self.assertEqual(sanitize_text_for_keyboard("a → b ⇒ c"), "a -> b => c")
+        self.assertEqual(sanitize_text_for_keyboard("€100 £50 25°C"), "EUR 100 GBP 50 25 degC")
+        # Lone UTF-16 surrogates stripped even when ascii_clean=False
+        self.assertEqual(sanitize_text_for_keyboard("hi\ud83dthere", ascii_clean=False), "hithere")
 
     def test_extract_live_preview_returns_current_sentence(self) -> None:
         text = "First short sentence. Second active sentence is typing right now! Third one."
@@ -105,12 +115,8 @@ class CadenceMathTests(unittest.TestCase):
 
         plain = [compute_char_delay_seconds("a", "b", cfg, rng=rng) for _ in range(50)]
         comma = [compute_char_delay_seconds(",", " ", cfg, rng=rng) for _ in range(50)]
-        sentence = [
-            compute_char_delay_seconds(".", " ", cfg, rng=rng) for _ in range(50)
-        ]
-        newline = [
-            compute_char_delay_seconds("\n", "A", cfg, rng=rng) for _ in range(50)
-        ]
+        sentence = [compute_char_delay_seconds(".", " ", cfg, rng=rng) for _ in range(50)]
+        newline = [compute_char_delay_seconds("\n", "A", cfg, rng=rng) for _ in range(50)]
 
         self.assertLess(sum(plain) / 50, sum(comma) / 50)
         self.assertLess(sum(comma) / 50, sum(sentence) / 50)
@@ -119,12 +125,8 @@ class CadenceMathTests(unittest.TestCase):
     def test_decimal_numbers_do_not_trigger_sentence_pause(self) -> None:
         cfg = CadenceConfig(wpm=65, punctuation_pauses=True)
         rng = random.Random(7)
-        decimal_delays = [
-            compute_char_delay_seconds(".", "1", cfg, rng=rng) for _ in range(40)
-        ]
-        sentence_delays = [
-            compute_char_delay_seconds(".", " ", cfg, rng=rng) for _ in range(40)
-        ]
+        decimal_delays = [compute_char_delay_seconds(".", "1", cfg, rng=rng) for _ in range(40)]
+        sentence_delays = [compute_char_delay_seconds(".", " ", cfg, rng=rng) for _ in range(40)]
         self.assertLess(sum(decimal_delays) / 40, 0.30)
         self.assertGreater(sum(sentence_delays) / 40, 0.55)
 
@@ -140,7 +142,7 @@ class CadenceMathTests(unittest.TestCase):
 
 
 class TypingEngineBehaviorTests(unittest.TestCase):
-    def test_types_full_text_and_handles_typos_accurately(self) -> None:
+    def test_types_full_text_handles_typos_and_shift_enter(self) -> None:
         backend = DryRunKeyboardBackend()
         engine = TypingEngine(
             backend=backend,
@@ -149,12 +151,12 @@ class TypingEngineBehaviorTests(unittest.TestCase):
             dedupe_window_sec=0.0,
         )
         try:
-            text = "Hello, world! Writing from Edge on Android.\nSecond line."
-            engine.enqueue(text, wpm=80, typo_rate=0.15)
-            finished = wait_until(lambda: engine.status()["state"] == "idle")
-            self.assertTrue(finished)
+            text = "Hello, world! Writing from Edge.\nSecond line."
+            engine.enqueue(text, wpm=80, typo_rate=0.15, shift_enter_newlines=True)
+            self.assertTrue(wait_until(lambda: engine.status()["state"] == "idle"))
             self.assertEqual(backend.rendered_text(), text)
             self.assertIn("<backspace>", backend.events)
+            self.assertIn("<shift+enter>", backend.events)
         finally:
             engine.shutdown()
 
@@ -176,27 +178,27 @@ class TypingEngineBehaviorTests(unittest.TestCase):
         finally:
             engine.shutdown()
 
-    def test_pause_resume_exact_character_and_clear_queue(self) -> None:
+    def test_pause_listener_and_resume_during_countdown(self) -> None:
         backend = DryRunKeyboardBackend()
+        events: list[bool] = []
         engine = TypingEngine(backend=backend, rng=random.Random(99))
+        engine.add_pause_listener(events.append)
         try:
+            engine.enqueue("Countdown test", wpm=120, countdown_sec=0.6)
+            self.assertTrue(wait_until(lambda: engine.status()["state"] == "countdown"))
             engine.set_paused(True)
-            engine.enqueue("First paragraph that should wait while paused.", wpm=65)
-            time.sleep(0.06)
-            self.assertEqual(backend.rendered_text(), "")
-            st = engine.status()
-            self.assertTrue(st["paused"])
-            self.assertIn("First paragraph", st["current_preview"])
-
-            status = engine.clear()
-            self.assertFalse(status["paused"])
-            self.assertEqual(status["remaining_chars"], 0)
-            self.assertEqual(backend.rendered_text(), "")
+            self.assertEqual(engine.status()["state"], "paused")
+            engine.set_paused(False)
+            # Immediately after resuming mid-countdown, state stays 'countdown' (no 'typing' glitch)
+            self.assertEqual(engine.status()["state"], "countdown")
+            self.assertEqual(events, [True, False])
+            engine.clear()
+            self.assertEqual(engine.status()["state"], "idle")
         finally:
             engine.shutdown()
 
 
-class QRAndHTTPServerTests(unittest.TestCase):
+class QRAndHTTPServerSecurityTests(unittest.TestCase):
     def setUp(self) -> None:
         self.backend = DryRunKeyboardBackend()
         self.engine = TypingEngine(
@@ -204,12 +206,18 @@ class QRAndHTTPServerTests(unittest.TestCase):
             sleep_fn=lambda _: None,
             rng=random.Random(1),
         )
+        self.qr_calls = 0
+
+        def on_show_qr() -> None:
+            self.qr_calls += 1
+
         self.httpd = ControllerHTTPServer(
             ("127.0.0.1", 0),
             self.engine,
             pin="2468",
             tunnel_url="https://demo-bridge-777.trycloudflare.com",
             quiet_requests=True,
+            on_show_qr=on_show_qr,
         )
         self.port = self.httpd.server_address[1]
         self.base_url = f"http://127.0.0.1:{self.port}"
@@ -225,9 +233,10 @@ class QRAndHTTPServerTests(unittest.TestCase):
         self,
         path: str,
         method: str = "GET",
-        payload: dict | None = None,
+        payload: dict | str | None = None,
         pin: str | None = "2468",
         user_agent: str = "PythonTest",
+        content_type: str = "application/json",
         extra_headers: dict | None = None,
     ) -> tuple[int, dict | str]:
         headers = {"User-Agent": user_agent}
@@ -237,8 +246,9 @@ class QRAndHTTPServerTests(unittest.TestCase):
             headers.update(extra_headers)
         data = None
         if payload is not None:
-            headers["Content-Type"] = "application/json"
-            data = json.dumps(payload).encode("utf-8")
+            headers["Content-Type"] = content_type
+            raw_str = payload if isinstance(payload, str) else json.dumps(payload)
+            data = raw_str.encode("utf-8")
         req = Request(f"{self.base_url}{path}", data=data, headers=headers, method=method)
         try:
             with urlopen(req, timeout=3) as resp:
@@ -255,30 +265,25 @@ class QRAndHTTPServerTests(unittest.TestCase):
         self.assertTrue(get_mdns_hostname().endswith(".local"))
         t_url = build_pairing_url(
             8000,
-            pin="2468",
+            pin="24&68",
             base_url="https://demo-bridge-777.trycloudflare.com",
         )
-        self.assertEqual(t_url, "https://demo-bridge-777.trycloudflare.com/?pin=2468")
+        self.assertEqual(t_url, "https://demo-bridge-777.trycloudflare.com/?pin=24%2668")
         svg = build_qr_svg(t_url)
         self.assertIn("<svg", svg)
 
-        # Direct PC localhost can view `/qr` without PIN
         initial_epoch = self.httpd.pair_epoch
         code, qr_html = self._request("/qr", pin=None)
         self.assertEqual(code, 200)
         self.assertIn("https://demo-bridge-777.trycloudflare.com", qr_html)
         self.assertEqual(self.httpd.pair_epoch, initial_epoch)
 
-        # SECURITY: Remote visitor coming through cloudflared (`CF-Connecting-IP`) CANNOT read `/qr` without PIN!
         cf_code, cf_err = self._request(
-            "/qr",
-            pin=None,
-            extra_headers={"CF-Connecting-IP": "203.0.113.42"},
+            "/qr", pin=None, extra_headers={"CF-Connecting-IP": "203.0.113.42"}
         )
         self.assertEqual(cf_code, 401)
         self.assertTrue(cf_err["pin_required"])
 
-        # Random internet bot hitting `/` without `?pin=2468` does NOT close the PC's QR window
         self._request(
             "/",
             pin=None,
@@ -287,7 +292,6 @@ class QRAndHTTPServerTests(unittest.TestCase):
         )
         self.assertEqual(self.httpd.pair_epoch, initial_epoch)
 
-        # User's Android Edge scanning the QR code (`/?pin=2468`) unlocks & bumps pair_epoch (auto-closing QR!)
         code, html = self._request(
             "/?pin=2468",
             pin=None,
@@ -298,42 +302,114 @@ class QRAndHTTPServerTests(unittest.TestCase):
         self.assertIn("Send to Queue", html)
         self.assertGreater(self.httpd.pair_epoch, initial_epoch)
 
-        # PWA manifest serves cleanly
         m_code, manifest = self._request("/manifest.json", pin=None)
         self.assertEqual(m_code, 200)
         self.assertEqual(manifest["display"], "standalone")
+
+    def test_csrf_non_ascii_pin_nan_inf_and_rate_limit(self) -> None:
+        # Cross-site POST rejected
+        c1, _ = self._request(
+            "/type",
+            method="POST",
+            payload={"text": "evil"},
+            extra_headers={"Origin": "https://evil.example"},
+        )
+        self.assertEqual(c1, 403)
+
+        c2, _ = self._request(
+            "/type",
+            method="POST",
+            payload={"text": "evil"},
+            extra_headers={"Sec-Fetch-Site": "cross-site"},
+        )
+        self.assertEqual(c2, 403)
+
+        # text/plain simple-request CSRF rejected with 415
+        c3, _ = self._request(
+            "/type",
+            method="POST",
+            payload='{"text": "evil"}',
+            content_type="text/plain",
+        )
+        self.assertEqual(c3, 415)
+
+        # Non-ASCII PIN returns clean 401 instead of TypeError crash (use distinct IP)
+        c4, _ = self._request(
+            "/api/status",
+            pin="café",
+            extra_headers={"X-Forwarded-For": "10.0.0.99"},
+        )
+        self.assertEqual(c4, 401)
+
+        # NaN / Infinity / Overflow numeric params return clean 400
+        for bad_payload in (
+            {"text": "hi", "wpm": "1e999"},
+            {"text": "hi", "countdown": "nan"},
+            {"text": "hi", "typo_rate": "inf"},
+            {"text": "hi", "wpm": [65]},
+            {"text": "hi", "wpm": True},
+        ):
+            code, _ = self._request("/type", method="POST", payload=bad_payload)
+            self.assertEqual(code, 400, f"Expected 400 for {bad_payload}")
+
+        # Local-only show-qr blocked over Cloudflare Tunnel proxy
+        blocked, _ = self._request(
+            "/api/local/show-qr",
+            method="POST",
+            payload={},
+            extra_headers={"CF-Connecting-IP": "203.0.113.5"},
+        )
+        self.assertEqual(blocked, 403)
+
+        # Local-only show-qr succeeds from direct localhost
+        allowed, body = self._request("/api/local/show-qr", method="POST", payload={})
+        self.assertEqual(allowed, 200)
+        self.assertTrue(body["ok"])
+        self.assertEqual(self.qr_calls, 1)
+
+        # PIN brute-force rate limiter triggers 429 after 5 bad attempts
+        for _ in range(5):
+            r_code, _ = self._request(
+                "/api/status",
+                pin="0000",
+                extra_headers={"X-Forwarded-For": "10.0.0.77"},
+            )
+            self.assertEqual(r_code, 401)
+        lock_code, _ = self._request(
+            "/api/status",
+            pin="2468",
+            extra_headers={"X-Forwarded-For": "10.0.0.77"},
+        )
+        self.assertEqual(lock_code, 429)
 
     def test_post_dirty_text_key_pause_and_clear_endpoints(self) -> None:
         code, res = self._request(
             "/type",
             method="POST",
             payload={
-                "text": "“Smart quotes” — clean! 🎉",
+                "text": "“Smart quotes” — clean ½ ≠ 1! 🎉",
                 "wpm": 90,
                 "append_newline": True,
             },
         )
         self.assertEqual(code, 200)
         self.assertTrue(res["ok"])
-
         self.assertTrue(wait_until(lambda: self.engine.status()["state"] == "idle"))
-        self.assertEqual(self.backend.rendered_text(), '"Smart quotes" -- clean! \n')
+        self.assertEqual(self.backend.rendered_text(), '"Smart quotes" -- clean 1/2 != 1! \n')
 
         key_code, _ = self._request(
-            "/key",
-            method="POST",
-            payload={"key": "backspace", "count": 2},
+            "/key", method="POST", payload={"key": "backspace", "count": 2}
         )
         self.assertEqual(key_code, 200)
-        self.assertEqual(self.backend.rendered_text(), '"Smart quotes" -- clean!')
+        self.assertEqual(self.backend.rendered_text(), '"Smart quotes" -- clean 1/2 != 1!')
 
-        p_code, p_body = self._request("/pause", method="POST", payload={"paused": True})
-        self.assertEqual(p_code, 200)
-        self.assertTrue(p_body["paused"])
-
-        c_code, c_body = self._request("/clear", method="POST", payload={})
-        self.assertEqual(c_code, 200)
-        self.assertFalse(c_body["paused"])
+        # Simulate abrupt mid-request socket drop (must not break server)
+        with socket.create_connection(("127.0.0.1", self.port), timeout=2) as sock:
+            sock.sendall(b"GET /api/status HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        # Server still healthy right after
+        h_code, h_body = self._request("/healthz", pin=None)
+        self.assertEqual(h_code, 200)
+        self.assertEqual(h_body["app"], "android-write-on-pc")
 
 
 if __name__ == "__main__":

@@ -611,6 +611,10 @@
           <span>Subtle Human Typos + Backspace (2%)</span>
           <input id="typoToggle" type="checkbox" />
         </label>
+        <label class="chip-toggle">
+          <span>Shift+Enter Lines (Chat Apps)</span>
+          <input id="shiftEnterToggle" type="checkbox" />
+        </label>
       </div>
     </details>
   </main>
@@ -647,6 +651,7 @@
         pausesToggle: document.getElementById("pausesToggle"),
         newlineToggle: document.getElementById("newlineToggle"),
         typoToggle: document.getElementById("typoToggle"),
+        shiftEnterToggle: document.getElementById("shiftEnterToggle"),
         toast: document.getElementById("toast"),
         speedBtns: Array.from(document.querySelectorAll(".speed-btn")),
         keyBtns: Array.from(document.querySelectorAll(".key-btn")),
@@ -672,6 +677,7 @@
           if (typeof saved.pauses === "boolean") el.pausesToggle.checked = saved.pauses;
           if (typeof saved.newline === "boolean") el.newlineToggle.checked = saved.newline;
           if (typeof saved.typos === "boolean") el.typoToggle.checked = saved.typos;
+          if (typeof saved.shiftEnter === "boolean") el.shiftEnterToggle.checked = saved.shiftEnter;
           if (saved.pin) el.pinInput.value = saved.pin;
         } catch (_) {}
 
@@ -698,6 +704,7 @@
             pauses: el.pausesToggle.checked,
             newline: el.newlineToggle.checked,
             typos: el.typoToggle.checked,
+            shiftEnter: el.shiftEnterToggle.checked,
             pin: el.pinInput.value.trim(),
           }));
         } catch (_) {}
@@ -853,6 +860,7 @@
             punctuation_pauses: el.pausesToggle.checked,
             typo_rate: el.typoToggle.checked ? 0.02 : 0.0,
             clean_text: el.cleanToggle.checked,
+            shift_enter_newlines: el.shiftEnterToggle.checked,
             append_newline: el.newlineToggle.checked,
           });
           if (!data.ok) {
@@ -898,6 +906,7 @@
               punctuation_pauses: el.pausesToggle.checked,
               typo_rate: el.typoToggle.checked ? 0.02 : 0.0,
               clean_text: el.cleanToggle.checked,
+              shift_enter_newlines: el.shiftEnterToggle.checked,
             });
             if (data.ok) renderStatus(data);
           } catch (_) {}
@@ -944,8 +953,12 @@
         pushLiveSettings();
       });
 
-      [el.countdownToggle, el.cleanToggle, el.pausesToggle, el.newlineToggle, el.typoToggle].forEach((inp) => {
+      [el.cleanToggle, el.pausesToggle, el.typoToggle, el.shiftEnterToggle].forEach((inp) => {
         inp.addEventListener("change", pushLiveSettings);
+      });
+
+      [el.countdownToggle, el.newlineToggle].forEach((inp) => {
+        inp.addEventListener("change", savePrefs);
       });
 
       el.textInput.addEventListener("input", () => {

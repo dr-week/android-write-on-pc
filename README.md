@@ -17,30 +17,35 @@ Use **Microsoft Edge on Android** (zero Android app install required) as a thumb
 
 ---
 
-## Quick Start (Windows)
+## Quick Start (Windows — One-Click Setup)
 
-### 1. Install Python Dependencies (One-Time)
+### 1. Double-Click **`install_windows.bat`** (One-Time)
 
-```powershell
-python -m venv .venv
-.venv\Scripts\pip install -r requirements.txt
-```
+This automatically:
+1. Detects real **Python 3.9+** (ignoring Microsoft Store stubs) and offers to install Python 3.12 via `winget` if missing.
+2. Creates `.venv` and installs `pynput`, `pystray`, `Pillow`, and `qrcode`.
+3. Downloads standalone **`cloudflared.exe`** directly into `.\bin\` (zero Admin UAC / zero WinGet / zero Cloudflare account needed).
+4. Optionally creates a **Desktop shortcut** (`Keyboard Bridge (QR Tunnel)`) and adds the **Windows Firewall rule** for local Wi-Fi mode.
+5. Runs `server.py --self-test` to verify everything works before you launch.
 
-*(Recommended for cross-network QR pairing)* Install `cloudflared` once via WinGet (no Cloudflare account needed):
-```powershell
-winget install --id Cloudflare.cloudflared
-```
-*(Or if using Local Wi-Fi without `cloudflared`, double-click **`setup_firewall.bat`** once to allow TCP port `8000` in Windows Defender Firewall.)*
+*(Skipping straight to `start_tunnel_headless.bat`, `start_headless.bat`, or `start_usb_adb.bat` on a fresh PC also auto-launches `install_windows.bat` for you!)*
 
 ### 2. Launch Headless & Scan QR
 
 - **Cloudflare Quick Tunnel Mode (Works on 4G/5G & Isolated Wi-Fi):**
   Double-click **`start_tunnel_headless.bat`**.
   - `server.py` binds locally to `127.0.0.1:8000` (zero Windows Firewall prompt), starts `cloudflared tunnel --url http://127.0.0.1:8000` silently in the background, generates a random **4-digit security PIN**, and pops up the QR code (`https://<random>.trycloudflare.com/?pin=XXXX`).
+  - Double-clicking `start_tunnel_headless.bat` again while it's already running simply **re-opens the QR popup** (no duplicate background processes!).
   - Scan with your Android camera → opens directly in Edge, unlocks with the PIN automatically, and **auto-closes the QR window on your PC** before screen sharing starts.
 
 - **Local Wi-Fi Mode:**
   Double-click **`start_headless.bat`**, click the Windows taskbar overflow arrow (`^`), right-click **Keyboard Bridge** → **`Show QR Code`**, and scan.
+
+- **USB Cable Mode:**
+  Double-click **`start_usb_adb.bat`** (auto-discovers or downloads Google `adb.exe`, starts the headless server, and runs `adb reverse tcp:8000 tcp:8000`).
+
+- **Clean Shutdown Anytime:**
+  Double-click **`stop.bat`** (gracefully stops the HTTP server, tray icon, global hotkeys, and `cloudflared.exe`).
 
 ---
 

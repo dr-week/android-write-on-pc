@@ -6,21 +6,21 @@ Provides:
    - Pause / Resume
    - Emergency Clear
    - Exit
-2. Auto-closing borderless QR code popup via built-in `tkinter` + `qrcode`:
-   - Prefers the live Cloudflare Quick Tunnel HTTPS URL (`https://*.trycloudflare.com`)
-     when `--tunnel` is active so Android Edge connects across 4G/5G or isolated Wi-Fi
-     with zero firewall setup; otherwise detects current LAN IP dynamically on every open.
-   - Embeds the 4-digit PIN (`/?pin=XXXX`) directly in the QR code so scanning unlocks
-     Edge automatically while blocking any unauthorized internet visitors.
-   - Closes automatically the instant the Android phone loads the page
-     (tracks pairing counter on the HTTP server) OR on a single click / Esc.
+   Icon automatically stays in sync when paused via phone UI or Ctrl+Alt+P.
+2. Auto-closing borderless QR code popup on a SINGLE dedicated Tkinter thread
+   (prevents Windows Tcl/Tk multi-thread crashes when re-opening the QR window),
+   with High-DPI awareness for crisp rendering on 125%/150%/200% laptop displays.
 """
 
 from __future__ import annotations
 
+import ctypes
 import logging
+import queue
 import socket
+import sys
 import threading
+from urllib.parse import quote
 import webbrowser
 from typing import Callable, Optional
 
@@ -64,14 +64,14 @@ def build_pairing_url(
     ip: Optional[str] = None,
     base_url: Optional[str] = None,
 ) -> str:
-    """Construct the phone pairing URL (Cloudflare HTTPS tunnel or local LAN IP + PIN)."""
+    """Construct the phone pairing URL (Cloudflare HTTPS tunnel or local LAN IP + URL-encoded PIN)."""
     if base_url:
         base = base_url.rstrip("/")
     else:
         host_ip = ip or detect_primary_lan_ip()
         base = f"http://{host_ip}:{port}"
     if pin:
-        return f"{base}/?pin={pin}"
+        return f"{base}/?pin={quote(pin, safe='')}"
     return base
 
 
@@ -131,8 +131,20 @@ def build_tray_icon_image(paused: bool = False):
     return img
 
 
+def _enable_windows_dpi_awareness() -> None:
+    if sys.platform != "win32":
+        return
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
+
+
 class QRPopupController:
-    """Thread-safe auto-closing QR code popup window."""
+    """Single-thread Tkinter QR code popup controller (safe to re-open endlessly on Windows)."""
 
     def __init__(
         self,
@@ -141,62 +153,121 @@ class QRPopupController:
         pin: Optional[str],
         get_pair_epoch: Callable[[], int],
         get_tunnel_url: Optional[Callable[[], Optional[str]]] = None,
+        get_tunnel_error: Optional[Callable[[], Optional[str]]] = None,
+        fallback_host: str = "127.0.0.1",
     ) -> None:
         self._port = port
         self._pin = pin
         self._get_pair_epoch = get_pair_epoch
         self._get_tunnel_url = get_tunnel_url or (lambda: None)
+        self._get_tunnel_error = get_tunnel_error or (lambda: None)
+        self._fallback_host = (
+            "127.0.0.1" if fallback_host in ("0.0.0.0", "", "::") else fallback_host
+        )
+        self._cmd_queue: queue.Queue[str] = queue.Queue()
         self._lock = threading.Lock()
-        self._is_open = False
+        self._ui_thread: Optional[threading.Thread] = None
+        self._tk_failed = False
 
     def show(self) -> None:
+        if self._tk_failed:
+            self._open_browser_fallback()
+            return
         with self._lock:
-            if self._is_open:
-                return
-            self._is_open = True
+            if self._ui_thread is None or not self._ui_thread.is_alive():
+                self._ui_thread = threading.Thread(
+                    target=self._run_tk_owner_thread,
+                    name="qr-tk-owner",
+                    daemon=True,
+                )
+                self._ui_thread.start()
+        self._cmd_queue.put("SHOW")
 
-        thread = threading.Thread(target=self._run_window, name="qr-popup-ui", daemon=True)
-        thread.start()
+    def close(self) -> None:
+        self._cmd_queue.put("HIDE")
 
-    def _run_window(self) -> None:
-        tunnel_url = self._get_tunnel_url()
-        qr_target_url = build_pairing_url(
-            self._port, pin=self._pin, base_url=tunnel_url
-        )
-        display_url = tunnel_url or f"http://{detect_primary_lan_ip()}:{self._port}"
-        sub_label = (
-            f"Cloudflare HTTPS Tunnel • PIN: {self._pin}"
-            if (tunnel_url and self._pin)
-            else (
-                "Cloudflare HTTPS Tunnel (works on 4G/5G & any Wi-Fi)"
-                if tunnel_url
-                else f"Bookmarkable: http://{get_mdns_hostname()}:{self._port}"
-                + (f" • PIN: {self._pin}" if self._pin else "")
-            )
-        )
-        start_epoch = self._get_pair_epoch()
+    def shutdown(self) -> None:
+        self._cmd_queue.put("QUIT")
 
+    def _open_browser_fallback(self) -> None:
         try:
+            webbrowser.open(f"http://{self._fallback_host}:{self._port}/qr")
+        except Exception:
+            pass
+
+    def _run_tk_owner_thread(self) -> None:
+        try:
+            _enable_windows_dpi_awareness()
             import tkinter as tk
 
-            matrix = build_qr_matrix(qr_target_url)
             root = tk.Tk()
-            root.title("Scan with Android Camera")
-            root.configure(bg="#0b0f19")
-            root.resizable(False, False)
+            root.withdraw()
+        except Exception as exc:
+            logger.warning("Tkinter QR popup unavailable (%s); opening local /qr page.", exc)
+            self._tk_failed = True
+            self._open_browser_fallback()
+            return
+
+        active_win = {"win": None, "start_epoch": 0, "after_id": None}
+
+        def close_active() -> None:
+            after_id = active_win.get("after_id")
+            if after_id is not None:
+                try:
+                    root.after_cancel(after_id)
+                except Exception:
+                    pass
+                active_win["after_id"] = None
+            win = active_win.get("win")
+            if win is not None:
+                active_win["win"] = None
+                try:
+                    win.destroy()
+                except Exception:
+                    pass
+
+        def open_popup() -> None:
+            close_active()
+            tunnel_url = self._get_tunnel_url()
+            tunnel_err = self._get_tunnel_error()
+            qr_target_url = build_pairing_url(
+                self._port, pin=self._pin, base_url=tunnel_url
+            )
+            display_url = tunnel_url or f"http://{detect_primary_lan_ip()}:{self._port}"
+            sub_label = (
+                f"Cloudflare HTTPS Tunnel • PIN: {self._pin}"
+                if (tunnel_url and self._pin)
+                else (
+                    "Cloudflare HTTPS Tunnel (works on 4G/5G & any Wi-Fi)"
+                    if tunnel_url
+                    else f"Bookmarkable: http://{get_mdns_hostname()}:{self._port}"
+                    + (f" • PIN: {self._pin}" if self._pin else "")
+                )
+            )
+            active_win["start_epoch"] = self._get_pair_epoch()
+
+            matrix = build_qr_matrix(qr_target_url)
+            win = tk.Toplevel(root)
+            win.title("Scan with Android Camera")
+            win.configure(bg="#0b0f19")
+            win.resizable(False, False)
             try:
-                root.attributes("-topmost", True)
+                win.attributes("-topmost", True)
             except Exception:
                 pass
+            win.protocol("WM_DELETE_WINDOW", close_active)
+            active_win["win"] = win
 
-            container = tk.Frame(root, bg="#0b0f19", padx=22, pady=18)
+            container = tk.Frame(win, bg="#0b0f19", padx=22, pady=18)
             container.pack()
 
             heading = (
                 "Scan to Pair (Cloudflare HTTPS)"
                 if tunnel_url
-                else "Scan to Pair Android Edge"
+                else "Scan to Pair Android Edge (Wi-Fi)"
             )
+            widgets = [win, container]
+
             title_lbl = tk.Label(
                 container,
                 text=heading,
@@ -204,7 +275,19 @@ class QRPopupController:
                 bg="#0b0f19",
                 font=("Segoe UI", 13, "bold"),
             )
-            title_lbl.pack(pady=(0, 10))
+            title_lbl.pack(pady=(0, 8))
+            widgets.append(title_lbl)
+
+            if tunnel_err and not tunnel_url:
+                warn_lbl = tk.Label(
+                    container,
+                    text="Tunnel offline — using local Wi-Fi fallback",
+                    fg="#fbbf24",
+                    bg="#0b0f19",
+                    font=("Segoe UI", 9),
+                )
+                warn_lbl.pack(pady=(0, 6))
+                widgets.append(warn_lbl)
 
             cell = 6 if len(matrix) > 37 else 7
             qr_px = len(matrix) * cell
@@ -223,6 +306,7 @@ class QRPopupController:
                         canvas.create_rectangle(
                             x0, y0, x0 + cell, y0 + cell, fill="#0b0f19", outline=""
                         )
+            widgets.append(canvas)
 
             url_lbl = tk.Label(
                 container,
@@ -232,6 +316,7 @@ class QRPopupController:
                 font=("Consolas", 9, "bold"),
             )
             url_lbl.pack(pady=(10, 2))
+            widgets.append(url_lbl)
 
             sub_lbl = tk.Label(
                 container,
@@ -241,6 +326,7 @@ class QRPopupController:
                 font=("Segoe UI", 9),
             )
             sub_lbl.pack(pady=(0, 8))
+            widgets.append(sub_lbl)
 
             hint_lbl = tk.Label(
                 container,
@@ -250,42 +336,70 @@ class QRPopupController:
                 font=("Segoe UI", 8),
             )
             hint_lbl.pack()
+            widgets.append(hint_lbl)
 
-            def close_popup(_event=None) -> None:
+            for w_item in widgets:
+                w_item.bind("<Button-1>", lambda _e: close_active())
+            win.bind("<Escape>", lambda _e: close_active())
+
+            win.update_idletasks()
+            ww = win.winfo_width()
+            wh = win.winfo_height()
+            sw = win.winfo_screenwidth()
+            sh = win.winfo_screenheight()
+            win.geometry(f"{ww}x{wh}+{(sw - ww) // 2}+{(sh - wh) // 2}")
+            try:
+                win.lift()
+                win.focus_force()
+            except Exception:
+                pass
+
+            def poll_paired() -> None:
+                if active_win.get("win") is None:
+                    return
+                if self._get_pair_epoch() > active_win["start_epoch"]:
+                    logger.info("Phone connected — auto-closing QR window.")
+                    close_active()
+                    return
                 try:
-                    root.destroy()
+                    active_win["after_id"] = root.after(200, poll_paired)
                 except Exception:
                     pass
 
-            for widget in (root, container, title_lbl, canvas, url_lbl, sub_lbl, hint_lbl):
-                widget.bind("<Button-1>", close_popup)
-            root.bind("<Escape>", close_popup)
+            active_win["after_id"] = root.after(200, poll_paired)
 
-            def check_phone_connected() -> None:
-                if self._get_pair_epoch() > start_epoch:
-                    logger.info("Phone connected — auto-closing QR window.")
-                    close_popup()
-                    return
-                root.after(200, check_phone_connected)
-
-            root.update_idletasks()
-            w = root.winfo_width()
-            h = root.winfo_height()
-            sw = root.winfo_screenwidth()
-            sh = root.winfo_screenheight()
-            root.geometry(f"{w}x{h}+{(sw - w) // 2}+{(sh - h) // 2}")
-
-            root.after(200, check_phone_connected)
-            root.mainloop()
-        except Exception as exc:
-            logger.warning("Tkinter QR popup unavailable (%s); opening local /qr page.", exc)
+        def pump_commands() -> None:
             try:
-                webbrowser.open(f"http://127.0.0.1:{self._port}/qr")
-            except Exception:
+                while True:
+                    cmd = self._cmd_queue.get_nowait()
+                    if cmd == "SHOW":
+                        try:
+                            open_popup()
+                        except Exception as exc:
+                            logger.warning("QR popup render failed (%s); opening /qr", exc)
+                            self._open_browser_fallback()
+                    elif cmd == "HIDE":
+                        close_active()
+                    elif cmd == "QUIT":
+                        close_active()
+                        try:
+                            root.quit()
+                            root.destroy()
+                        except Exception:
+                            pass
+                        return
+            except queue.Empty:
                 pass
-        finally:
-            with self._lock:
-                self._is_open = False
+            try:
+                root.after(120, pump_commands)
+            except Exception:
+                return
+
+        root.after(60, pump_commands)
+        try:
+            root.mainloop()
+        except Exception:
+            logger.debug("Tkinter owner loop exited", exc_info=True)
 
 
 class StealthTrayManager:
@@ -303,6 +417,15 @@ class StealthTrayManager:
         self._on_exit = on_exit
         self._icon = None
 
+    def sync_paused(self, paused: bool) -> None:
+        """Keep tray icon color synced when paused from phone UI or global hotkey."""
+        if self._icon is None:
+            return
+        try:
+            self._icon.icon = build_tray_icon_image(paused=paused)
+        except Exception:
+            pass
+
     def start(self) -> bool:
         """Start system tray icon on a background thread. Returns False if unavailable."""
         try:
@@ -315,19 +438,13 @@ class StealthTrayManager:
         def on_show_qr(_icon, _item) -> None:
             self._qr_popup.show()
 
-        def on_toggle_pause(icon, _item) -> None:
+        def on_toggle_pause(_icon, _item) -> None:
             st = self._engine.set_paused(None)
-            try:
-                icon.icon = build_tray_icon_image(paused=st["paused"])
-            except Exception:
-                pass
+            self.sync_paused(bool(st["paused"]))
 
-        def on_emergency_clear(icon, _item) -> None:
+        def on_emergency_clear(_icon, _item) -> None:
             self._engine.clear()
-            try:
-                icon.icon = build_tray_icon_image(paused=False)
-            except Exception:
-                pass
+            self.sync_paused(False)
 
         def on_quit(icon, _item) -> None:
             try:
@@ -348,10 +465,11 @@ class StealthTrayManager:
         try:
             self._icon = pystray.Icon(
                 "android_write_on_pc",
-                build_tray_icon_image(paused=False),
+                build_tray_icon_image(paused=bool(self._engine.status()["paused"])),
                 "Keyboard Bridge",
                 menu,
             )
+            self._engine.add_pause_listener(self.sync_paused)
             self._icon.run_detached()
             return True
         except Exception as exc:

@@ -1,14 +1,16 @@
 """Headless Cloudflare Quick Tunnel manager (`cloudflared tunnel --url ...`).
 
-Launches `cloudflared` silently in the background (with CREATE_NO_WINDOW on
-Windows so zero console window ever appears), captures the generated
-`https://<random>.trycloudflare.com` URL, and surfaces it directly to the
-Stealth Tray QR code popup so Android Edge can pair across 4G/5G or strict
-routers with zero firewall rules or Cloudflare account setup.
+Launches `cloudflared` silently in the background (with CREATE_NO_WINDOW and a
+Win32 KILL_ON_JOB_CLOSE Job Object on Windows so zero console window ever
+appears and no orphaned `cloudflared.exe` ever survives if Python exits/crashes),
+captures the generated `https://<random>.trycloudflare.com` URL, and surfaces
+it directly to the Stealth Tray QR code popup.
 """
 
 from __future__ import annotations
 
+import atexit
+import ctypes
 import logging
 import os
 from pathlib import Path
@@ -17,6 +19,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import sys
 import threading
 from typing import Optional
 
@@ -33,7 +36,6 @@ def extract_trycloudflare_url(line: str) -> Optional[str]:
     if not match:
         return None
     url = match.group(0)
-    # Ignore api.trycloudflare.com control plane endpoint mentioned in logs
     if url.lower() == "https://api.trycloudflare.com":
         return None
     return url
@@ -48,7 +50,7 @@ def generate_random_pin(digits: int = 4) -> str:
 
 
 def find_cloudflared_binary(explicit_path: Optional[str] = None) -> Optional[str]:
-    """Locate `cloudflared` on PATH, in the project directory, or common Windows paths."""
+    """Locate `cloudflared` across local folder, `bin/`, PATH, WinGet, Scoop, and Choco."""
     if explicit_path:
         candidate = Path(explicit_path)
         if candidate.is_file():
@@ -58,37 +60,123 @@ def find_cloudflared_binary(explicit_path: Optional[str] = None) -> Optional[str
             return resolved
 
     base_dir = Path(__file__).resolve().parent
-    for local_name in ("cloudflared.exe", "cloudflared"):
-        local_bin = base_dir / local_name
-        if local_bin.is_file():
-            return str(local_bin)
+    local_candidates = [
+        base_dir / "bin" / "cloudflared.exe",
+        base_dir / "bin" / "cloudflared",
+        base_dir / "tools" / "cloudflared.exe",
+        base_dir / "cloudflared.exe",
+        base_dir / "cloudflared",
+    ]
+    for cand in local_candidates:
+        if cand.is_file():
+            return str(cand)
 
     on_path = shutil.which("cloudflared")
     if on_path:
         return on_path
 
     if platform.system().lower() == "windows":
+        local_app_data = os.environ.get("LOCALAPPDATA", "")
+        user_profile = os.environ.get("USERPROFILE", "")
+        program_data = os.environ.get("ProgramData", r"C:\ProgramData")
         program_files = [
             os.environ.get("ProgramFiles", r"C:\Program Files"),
             os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
-            os.environ.get("LOCALAPPDATA", ""),
         ]
-        win_candidates = [
-            Path(pf) / "cloudflared" / "cloudflared.exe"
-            for pf in program_files
-            if pf
-        ] + [
-            Path(os.environ.get("LOCALAPPDATA", ""))
-            / "Microsoft"
-            / "WinGet"
-            / "Links"
-            / "cloudflared.exe"
+        win_candidates: list[Path] = [
+            Path(pf) / "cloudflared" / "cloudflared.exe" for pf in program_files if pf
         ]
+        if local_app_data:
+            win_candidates.append(
+                Path(local_app_data) / "Microsoft" / "WinGet" / "Links" / "cloudflared.exe"
+            )
+            winget_pkgs = Path(local_app_data) / "Microsoft" / "WinGet" / "Packages"
+            if winget_pkgs.is_dir():
+                for match in winget_pkgs.glob("Cloudflare.cloudflared_*/cloudflared.exe"):
+                    win_candidates.append(match)
+        if user_profile:
+            win_candidates.append(Path(user_profile) / "scoop" / "shims" / "cloudflared.exe")
+        if program_data:
+            win_candidates.append(Path(program_data) / "chocolatey" / "bin" / "cloudflared.exe")
+
         for cand in win_candidates:
             if cand.is_file():
                 return str(cand)
 
     return None
+
+
+def _attach_windows_kill_on_close_job(proc: subprocess.Popen[str]) -> Optional[int]:
+    """Bind a child process to a Win32 Job Object with KILL_ON_JOB_CLOSE.
+
+    Guarantees `cloudflared.exe` terminates automatically when `pythonw.exe`
+    exits, crashes, or is force-killed in Task Manager.
+    """
+    if sys.platform != "win32":
+        return None
+    try:
+        kernel32 = ctypes.windll.kernel32
+        job = kernel32.CreateJobObjectW(None, None)
+        if not job:
+            return None
+
+        # JOBOBJECT_BASIC_LIMIT_INFORMATION + IO_COUNTERS + EXTENDED_LIMIT_INFORMATION
+        class _BasicLimit(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_int64),
+                ("PerJobUserTimeLimit", ctypes.c_int64),
+                ("LimitFlags", ctypes.c_uint32),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", ctypes.c_uint32),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", ctypes.c_uint32),
+                ("SchedulingClass", ctypes.c_uint32),
+            ]
+
+        class _IoCounters(ctypes.Structure):
+            _fields_ = [
+                ("ReadOperationCount", ctypes.c_uint64),
+                ("WriteOperationCount", ctypes.c_uint64),
+                ("OtherOperationCount", ctypes.c_uint64),
+                ("ReadTransferCount", ctypes.c_uint64),
+                ("WriteTransferCount", ctypes.c_uint64),
+                ("OtherTransferCount", ctypes.c_uint64),
+            ]
+
+        class _ExtendedLimit(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", _BasicLimit),
+                ("IoInfo", _IoCounters),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        job_obj_ext_limit_info = 9
+        job_object_limit_kill_on_job_close = 0x2000
+        info = _ExtendedLimit()
+        info.BasicLimitInformation.LimitFlags = job_object_limit_kill_on_job_close
+
+        ok = kernel32.SetInformationJobObject(
+            job,
+            job_obj_ext_limit_info,
+            ctypes.byref(info),
+            ctypes.sizeof(info),
+        )
+        if not ok:
+            kernel32.CloseHandle(job)
+            return None
+
+        handle = int(proc._handle)  # type: ignore[attr-defined]
+        if not kernel32.AssignProcessToJobObject(job, handle):
+            kernel32.CloseHandle(job)
+            return None
+        return int(job)
+    except Exception:
+        logger.debug("Could not attach Win32 Job Object to cloudflared", exc_info=True)
+        return None
 
 
 class CloudflareQuickTunnel:
@@ -103,10 +191,13 @@ class CloudflareQuickTunnel:
         self._local_port = int(local_port)
         self._binary_path = binary_path
         self._proc: Optional[subprocess.Popen[str]] = None
+        self._job_handle: Optional[int] = None
+        self._reader: Optional[threading.Thread] = None
         self._public_url: Optional[str] = None
         self._ready_event = threading.Event()
         self._lock = threading.Lock()
         self._last_error: Optional[str] = None
+        atexit.register(self.stop)
 
     @property
     def public_url(self) -> Optional[str]:
@@ -128,8 +219,8 @@ class CloudflareQuickTunnel:
         binary = find_cloudflared_binary(self._binary_path)
         if not binary:
             msg = (
-                "cloudflared binary not found. Install via `winget install Cloudflare.cloudflared` "
-                "or drop `cloudflared.exe` into this folder."
+                "cloudflared.exe not found. Double-click install_windows.bat to "
+                "download it automatically (or run `winget install Cloudflare.cloudflared`)."
             )
             with self._lock:
                 self._last_error = msg
@@ -154,7 +245,6 @@ class CloudflareQuickTunnel:
             "bufsize": 1,
         }
 
-        # Ensure 100% headless execution on Windows (zero console window flash)
         if platform.system().lower() == "windows":
             create_no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
             popen_kwargs["creationflags"] = create_no_window
@@ -168,8 +258,11 @@ class CloudflareQuickTunnel:
             logger.warning(msg)
             return None
 
+        job_handle = _attach_windows_kill_on_close_job(proc)
+
         with self._lock:
             self._proc = proc
+            self._job_handle = job_handle
             self._public_url = None
             self._last_error = None
             self._ready_event.clear()
@@ -211,7 +304,9 @@ class CloudflareQuickTunnel:
     def stop(self) -> None:
         with self._lock:
             proc = self._proc
+            job_handle = self._job_handle
             self._proc = None
+            self._job_handle = None
             self._public_url = None
         if proc is not None and proc.poll() is None:
             try:
@@ -222,6 +317,11 @@ class CloudflareQuickTunnel:
                     proc.kill()
                 except Exception:
                     pass
-        reader = getattr(self, "_reader", None)
+        if job_handle is not None and sys.platform == "win32":
+            try:
+                ctypes.windll.kernel32.CloseHandle(job_handle)
+            except Exception:
+                pass
+        reader = self._reader
         if reader is not None and reader.is_alive():
             reader.join(timeout=0.5)
