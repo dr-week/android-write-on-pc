@@ -59,14 +59,25 @@ def find_cloudflared_binary(explicit_path: Optional[str] = None) -> Optional[str
         if resolved:
             return resolved
 
-    base_dir = Path(__file__).resolve().parent
-    local_candidates = [
-        base_dir / "bin" / "cloudflared.exe",
-        base_dir / "bin" / "cloudflared",
-        base_dir / "tools" / "cloudflared.exe",
-        base_dir / "cloudflared.exe",
-        base_dir / "cloudflared",
-    ]
+    search_roots: list[Path] = []
+    if getattr(sys, "frozen", False):
+        search_roots.append(Path(sys.executable).resolve().parent)
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            search_roots.append(Path(meipass))
+    search_roots.append(Path(__file__).resolve().parent)
+
+    local_candidates: list[Path] = []
+    for root in search_roots:
+        local_candidates.extend(
+            [
+                root / "bin" / "cloudflared.exe",
+                root / "bin" / "cloudflared",
+                root / "tools" / "cloudflared.exe",
+                root / "cloudflared.exe",
+                root / "cloudflared",
+            ]
+        )
     for cand in local_candidates:
         if cand.is_file():
             return str(cand)

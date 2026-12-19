@@ -32,14 +32,18 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlparse
 from urllib.request import Request, urlopen
 
-BASE_DIR = Path(__file__).resolve().parent
-STATIC_DIR = BASE_DIR / "static"
+IS_FROZEN = bool(getattr(sys, "frozen", False))
+RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+APP_DIR = Path(sys.executable).resolve().parent if IS_FROZEN else Path(__file__).resolve().parent
+
+BASE_DIR = APP_DIR
+STATIC_DIR = RESOURCE_DIR / "static"
 STATIC_INDEX = STATIC_DIR / "index.html"
 STATIC_MANIFEST = STATIC_DIR / "manifest.json"
 STATIC_ICON = STATIC_DIR / "icon.svg"
-RUNTIME_DIR = BASE_DIR / ".runtime"
+RUNTIME_DIR = APP_DIR / ".runtime"
 INSTANCE_FILE = RUNTIME_DIR / "instance.json"
-DEFAULT_LOG_FILE = BASE_DIR / "logs" / "server.log"
+DEFAULT_LOG_FILE = APP_DIR / "logs" / "server.log"
 MAX_BODY_BYTES = 512 * 1024  # 512 KB per POST payload
 
 logger = logging.getLogger("android_write_on_pc")
@@ -817,6 +821,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Start a background Cloudflare Quick Tunnel (`trycloudflare.com` HTTPS) + auto 4-digit PIN.",
     )
     parser.add_argument(
+        "--no-tunnel",
+        action="store_true",
+        help="Disable Cloudflare Quick Tunnel (local Wi-Fi / USB mode; overrides frozen .exe default).",
+    )
+    parser.add_argument(
         "--cloudflared-bin",
         default=None,
         help="Optional explicit path to `cloudflared` / `cloudflared.exe`.",
@@ -908,6 +917,20 @@ def configure_logging(verbose: bool = False, log_file: Optional[str] = None) -> 
 
 def main(argv: Optional[list[str]] = None) -> int:
     args = build_arg_parser().parse_args(argv)
+
+    # When double-clicking the packaged KeyboardBridge.exe with no flags,
+    # launch straight into Cloudflare Quick Tunnel + auto-closing QR popup.
+    if (
+        IS_FROZEN
+        and not args.tunnel
+        and not args.no_tunnel
+        and not args.self_test
+        and not args.dry_run
+        and args.host is None
+    ):
+        args.tunnel = True
+        args.show_qr = True
+
     configure_logging(verbose=args.verbose, log_file=args.log_file)
 
     if args.self_test:

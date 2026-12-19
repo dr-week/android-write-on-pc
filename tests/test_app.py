@@ -107,6 +107,29 @@ class CloudflareTunnelUnitTests(unittest.TestCase):
                 mgr.stop()
             self.assertFalse(mgr.is_running)
 
+    def test_frozen_meipass_cloudflared_lookup(self) -> None:
+        from unittest.mock import patch
+        from tunnel import find_cloudflared_binary
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bin_dir = Path(tmp) / "bin"
+            bin_dir.mkdir()
+            fake_cf = bin_dir / "cloudflared.exe"
+            fake_cf.write_bytes(b"fake")
+
+            with patch("tunnel.sys.frozen", True, create=True), patch(
+                "tunnel.sys._MEIPASS", tmp, create=True
+            ), patch("tunnel.sys.executable", str(Path(tmp) / "other" / "KeyboardBridge.exe")):
+                found = find_cloudflared_binary()
+                self.assertEqual(found, str(fake_cf))
+
+    def test_no_tunnel_flag_parses(self) -> None:
+        from server import build_arg_parser
+
+        args = build_arg_parser().parse_args(["--no-tunnel"])
+        self.assertTrue(args.no_tunnel)
+        self.assertFalse(args.tunnel)
+
 
 class CadenceMathTests(unittest.TestCase):
     def test_punctuation_and_sentence_pauses_exceed_plain_letter_delays(self) -> None:

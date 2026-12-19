@@ -4,7 +4,20 @@ Type **anywhere on Windows** (Chrome, Word, Notepad, VS Code) straight from **Mi
 
 ---
 
-## How to Install (Windows 10 / 11 + Android Edge)
+## Easiest Install: Single `.exe` App *(Recommended — 1 File)*
+
+No Python, no `.venv`, no `.bat` files, no `stop.bat`!
+
+1. Open **[GitHub Releases](https://github.com/dr-week/android-write-on-pc/releases)** and download **`KeyboardBridge.exe`** (includes built-in Cloudflare HTTPS Tunnel).
+2. **Open:** Double-click **`KeyboardBridge.exe`** → a QR code pops up automatically (if SmartScreen shows *"Windows protected your PC"*, click **`More info` → `Run anyway`**).
+3. **Connect:** Scan the QR code with your Android camera → opens directly in **Microsoft Edge** (works over 4G/5G & any Wi-Fi).
+4. **Close:** Right-click the **Keyboard Bridge** icon inside the Windows `^` tray overflow → **`Exit`**.
+
+*(Double-clicking `KeyboardBridge.exe` again while it's running simply re-opens the QR code popup. Pass `--no-tunnel` if you want local Wi-Fi-only mode.)*
+
+---
+
+## Alternative: Run from Source / `.bat` Scripts
 
 ### Step 1 — Get the Project on Windows
 

@@ -1,0 +1,90 @@
+name: Build Windows App (KeyboardBridge.exe)
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths:
+      - "*.py"
+      - "static/**"
+      - "tests/**"
+      - "requirements.txt"
+      - "keyboard_bridge.spec"
+      - ".github/workflows/build-windows.yml"
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Run full unit, security, and MCP test suite
+        run: python -W error::ResourceWarning -m unittest discover -s tests -v
+
+      - name: Download standalone cloudflared.exe for single-file bundling
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path bin | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe" -OutFile "bin\cloudflared.exe" -UseBasicParsing
+          .\bin\cloudflared.exe --version
+
+      - name: Generate multi-size Windows icon (build/icon.ico)
+        run: |
+          python -c "from pathlib import Path; from tray_qr import build_tray_icon_image; Path('build').mkdir(exist_ok=True); img = build_tray_icon_image(False); img.save('build/icon.ico', format='ICO', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+
+      - name: Build single-file KeyboardBridge.exe
+        run: pyinstaller --clean --noconfirm keyboard_bridge.spec
+
+      - name: Smoke-test KeyboardBridge.exe --self-test
+        shell: pwsh
+        run: |
+          $logFile = Join-Path $PWD "self-test.log"
+          $p = Start-Process -FilePath ".\dist\KeyboardBridge.exe" -ArgumentList "--self-test","--log-file",$logFile -Wait -PassThru
+          if ($p.ExitCode -ne 0) {
+            if (Test-Path $logFile) { Get-Content $logFile }
+            throw "KeyboardBridge.exe --self-test failed with exit code $($p.ExitCode)"
+          }
+          $sizeMb = [math]::Round((Get-Item ".\dist\KeyboardBridge.exe").Length / 1MB, 1)
+          Write-Host "[OK] Built dist\KeyboardBridge.exe ($sizeMb MB) — self-test passed!"
+
+      - name: Upload KeyboardBridge.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: KeyboardBridge-windows-x64
+          path: dist/KeyboardBridge.exe
+          if-no-files-found: error
+
+      - name: Publish GitHub Release (on v* tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/KeyboardBridge.exe
+          generate_release_notes: true
+          name: "Keyboard Bridge ${{ github.ref_name }}"
+          body: |
+            ### One-File Windows App (No Python, No `.bat` Files!)
+
+            1. Download **`KeyboardBridge.exe`** below.
+            2. **Open:** Double-click `KeyboardBridge.exe` → a QR code pops up automatically.
+            3. **Connect:** Scan with your Android camera → opens in **Microsoft Edge** (works over 4G/5G & any Wi-Fi).
+            4. **Close:** Right-click the **Keyboard Bridge** icon inside the Windows `^` tray overflow → **`Exit`**.
+
+            > *Tip:* If Windows SmartScreen warns *"Windows protected your PC"*, click **`More info` → `Run anyway`**.
