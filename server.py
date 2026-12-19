@@ -257,7 +257,10 @@ class ControllerRequestHandler(BaseHTTPRequestHandler):
         if origin:
             origin_host = urlparse(origin).netloc.lower()
             req_host = self.headers.get("Host", "").strip().lower()
-            if not req_host or origin_host != req_host:
+            allowed_hosts = {req_host} if req_host else set()
+            if self.server.tunnel_url:
+                allowed_hosts.add(urlparse(self.server.tunnel_url).netloc.lower())
+            if not origin_host or origin_host not in allowed_hosts:
                 self._send_json(
                     {"ok": False, "error": "Origin mismatch rejected"},
                     status=HTTPStatus.FORBIDDEN,

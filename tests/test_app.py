@@ -316,6 +316,18 @@ class QRAndHTTPServerSecurityTests(unittest.TestCase):
         )
         self.assertEqual(c1, 403)
 
+        # Active Cloudflare Quick Tunnel HTTPS Origin allowed even if Host is rewritten to 127.0.0.1
+        c_tunnel, _ = self._request(
+            "/settings",
+            method="POST",
+            payload={"wpm": 65},
+            extra_headers={
+                "Origin": "https://demo-bridge-777.trycloudflare.com",
+                "CF-Connecting-IP": "203.0.113.42",
+            },
+        )
+        self.assertEqual(c_tunnel, 200)
+
         c2, _ = self._request(
             "/type",
             method="POST",
