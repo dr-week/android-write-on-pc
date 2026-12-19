@@ -1,17 +1,21 @@
 """Headless local HTTP server for Android Edge -> Windows keyboard typing.
 
 Uses Python's built-in `http.server.ThreadingHTTPServer` (zero WebSockets,
-zero third-party web framework dependencies) so switching apps on Android
-never drops a persistent session.
+zero third-party web framework dependencies) so switching apps or locking your
+phone screen on Android never drops a persistent session.
 
 Endpoints:
-- GET  /            -> Mobile Edge controller UI (static/index.html)
-- GET  /api/status  -> Current typing engine status & WPM settings
-- POST /type        -> Queue text with human cadence (wpm, countdown, pauses, typos)
-- POST /pause       -> Toggle or set pause/resume state
-- POST /clear       -> Immediately abort active typing and clear queue
-- POST /settings    -> Live-adjust WPM, punctuation pauses, or typo rate mid-stream
-- POST /key         -> Send a quick special key (enter, backspace, tab, space)
+- GET  /               -> Mobile Edge controller UI (static/index.html)
+- GET  /manifest.json  -> Web App Manifest for Edge "Add to phone" full-screen PWA
+- GET  /icon.svg       -> App icon for Android home screen shortcut
+- GET  /qr             -> Auto-closing browser QR code pairing page (fallback/local)
+- GET  /qr.svg         -> Crisp SVG QR code for the active LAN IP
+- GET  /api/status     -> Live connection, 1-line queue preview, & speed state
+- POST /type           -> Clean & queue text on Windows with human cadence
+- POST /pause          -> Toggle or set pause/resume state
+- POST /clear          -> Immediately abort active typing and clear queue
+- POST /settings       -> Live-adjust speed preset/WPM, pauses, or cleaner
+- POST /key            -> Send a quick special key (enter, backspace, tab, space)
 """
 
 from __future__ import annotations
@@ -25,9 +29,17 @@ from pathlib import Path
 import secrets
 import socket
 import sys
+import threading
 from typing import Any, Optional
 from urllib.parse import parse_qs, urlparse
 
+from tray_qr import (
+    QRPopupController,
+    StealthTrayManager,
+    build_pairing_url,
+    build_qr_svg,
+    get_mdns_hostname,
+)
 from typing_engine import (
     DryRunKeyboardBackend,
     PynputKeyboardBackend,
@@ -38,7 +50,10 @@ from typing_engine import (
 logger = logging.getLogger("android_write_on_pc")
 
 BASE_DIR = Path(__file__).resolve().parent
-STATIC_INDEX = BASE_DIR / "static" / "index.html"
+STATIC_DIR = BASE_DIR / "static"
+STATIC_INDEX = STATIC_DIR / "index.html"
+STATIC_MANIFEST = STATIC_DIR / "manifest.json"
+STATIC_ICON = STATIC_DIR / "icon.svg"
 MAX_BODY_BYTES = 512 * 1024  # 512 KB per POST payload
 
 
@@ -66,7 +81,7 @@ def detect_lan_ips() -> list[str]:
 
 
 class ControllerHTTPServer(ThreadingHTTPServer):
-    """ThreadingHTTPServer carrying typing engine state and optional PIN/token."""
+    """ThreadingHTTPServer carrying typing engine state, PIN, and pairing epoch."""
 
     allow_reuse_address = True
     daemon_threads = True
@@ -82,7 +97,29 @@ class ControllerHTTPServer(ThreadingHTTPServer):
         self.engine = engine
         self.pin = pin or None
         self.quiet_requests = quiet_requests
+        self._pair_lock = threading.Lock()
+        self._pair_epoch = 0
         super().__init__(server_address, ControllerRequestHandler)
+
+    @property
+    def pair_epoch(self) -> int:
+        with self._pair_lock:
+            return self._pair_epoch
+
+    def notify_client_paired(self, client_ip: str, user_agent: str = "") -> None:
+        """Increment pairing counter when a phone (or mobile browser) loads the controller.
+
+        Triggers the auto-close behavior on the Windows QR popup window so it
+        disappears before screen sharing begins.
+        """
+        is_local = client_ip in ("127.0.0.1", "::1")
+        is_mobile_ua = any(
+            tok in user_agent.lower() for tok in ("android", "mobile", "edga", "iphone")
+        )
+        # Count any LAN device immediately, OR localhost when accessed via `adb reverse` from Android
+        if not is_local or is_mobile_ua:
+            with self._pair_lock:
+                self._pair_epoch += 1
 
 
 class ControllerRequestHandler(BaseHTTPRequestHandler):
@@ -94,22 +131,28 @@ class ControllerRequestHandler(BaseHTTPRequestHandler):
         if not self.server.quiet_requests:
             logger.info("%s - %s", self.address_string(), fmt % args)
 
+    def _send_bytes(
+        self,
+        content: bytes,
+        content_type: str,
+        status: int = HTTPStatus.OK,
+        cache: str = "no-cache",
+    ) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(content)))
+        self.send_header("Cache-Control", cache)
+        self.end_headers()
+        self.wfile.write(content)
+
     def _send_json(self, payload: dict[str, Any], status: int = HTTPStatus.OK) -> None:
         raw = json.dumps(payload).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(raw)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(raw)
-
-    def _send_html(self, html_bytes: bytes, status: int = HTTPStatus.OK) -> None:
-        self.send_response(status)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(html_bytes)))
-        self.send_header("Cache-Control", "no-cache")
-        self.end_headers()
-        self.wfile.write(html_bytes)
+        self._send_bytes(
+            raw,
+            "application/json; charset=utf-8",
+            status=status,
+            cache="no-store",
+        )
 
     def _check_pin(self, body: Optional[dict[str, Any]] = None) -> bool:
         expected = self.server.pin
@@ -168,8 +211,66 @@ class ControllerRequestHandler(BaseHTTPRequestHandler):
             )
             return None
 
+    def _serve_qr_html(self) -> None:
+        port = self.server.server_address[1]
+        pair_url = build_pairing_url(port, pin=self.server.pin)
+        mdns_url = f"http://{get_mdns_hostname()}:{port}"
+        start_epoch = self.server.pair_epoch
+        try:
+            svg = build_qr_svg(pair_url, module_px=8)
+        except Exception as exc:
+            self._send_json(
+                {"ok": False, "error": f"QR generator unavailable: {exc}"},
+                status=HTTPStatus.INTERNAL_SERVER_ERROR,
+            )
+            return
+
+        page = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<title>Scan with Android Camera</title>
+<style>
+  body {{ margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center;
+         background:#0b0f19; color:#f1f5f9; font-family:Segoe UI, system-ui, sans-serif; cursor:pointer; }}
+  .card {{ background:#131a2a; border:1px solid #28344f; border-radius:18px; padding:26px 30px;
+           text-align:center; box-shadow:0 20px 50px rgba(0,0,0,.5); max-width:380px; }}
+  h1 {{ font-size:1.15rem; margin:0 0 14px; }}
+  .qr {{ display:inline-block; padding:10px; background:#fff; border-radius:12px; }}
+  .url {{ margin-top:14px; font-family:Consolas, monospace; color:#60a5fa; font-weight:700; font-size:.95rem; word-break:break-all; }}
+  .mdns {{ margin-top:6px; color:#94a3b8; font-size:.83rem; }}
+  .hint {{ margin-top:12px; color:#64748b; font-size:.78rem; }}
+</style>
+</head>
+<body onclick="window.close()">
+  <div class="card">
+    <h1>Scan to Pair Android Edge</h1>
+    <div class="qr">{svg}</div>
+    <div class="url">{pair_url}</div>
+    <div class="mdns">Fixed bookmark: {mdns_url}</div>
+    <div class="hint">Auto-closes when phone connects • Click anywhere to close</div>
+  </div>
+  <script>
+    const startEpoch = {start_epoch};
+    setInterval(async () => {{
+      try {{
+        const r = await fetch('/healthz', {{cache:'no-store'}});
+        const d = await r.json();
+        if (d.pair_epoch > startEpoch) {{
+          window.close();
+          document.body.innerHTML = '<div class="card"><h1>Phone Connected ✓</h1><div class="mdns">You can close this tab.</div></div>';
+        }}
+      }} catch (_) {{}}
+    }}, 400);
+  </script>
+</body>
+</html>"""
+        self._send_bytes(page.encode("utf-8"), "text/html; charset=utf-8")
+
     def do_GET(self) -> None:
         path = urlparse(self.path).path
+        client_ip = self.client_address[0] if self.client_address else ""
+        ua = self.headers.get("User-Agent", "")
 
         if path in ("/", "/index.html"):
             if not STATIC_INDEX.is_file():
@@ -178,20 +279,53 @@ class ControllerRequestHandler(BaseHTTPRequestHandler):
                     status=HTTPStatus.INTERNAL_SERVER_ERROR,
                 )
                 return
-            self._send_html(STATIC_INDEX.read_bytes())
+            self.server.notify_client_paired(client_ip, ua)
+            self._send_bytes(STATIC_INDEX.read_bytes(), "text/html; charset=utf-8")
+            return
+
+        if path == "/manifest.json" and STATIC_MANIFEST.is_file():
+            self._send_bytes(
+                STATIC_MANIFEST.read_bytes(),
+                "application/manifest+json; charset=utf-8",
+            )
+            return
+
+        if path == "/icon.svg" and STATIC_ICON.is_file():
+            self._send_bytes(
+                STATIC_ICON.read_bytes(),
+                "image/svg+xml; charset=utf-8",
+                cache="public, max-age=3600",
+            )
+            return
+
+        if path == "/qr":
+            if client_ip not in ("127.0.0.1", "::1") and not self._check_pin():
+                return
+            self._serve_qr_html()
+            return
+
+        if path == "/qr.svg":
+            if client_ip not in ("127.0.0.1", "::1") and not self._check_pin():
+                return
+            port = self.server.server_address[1]
+            url = build_pairing_url(port, pin=self.server.pin)
+            svg = build_qr_svg(url, module_px=8)
+            self._send_bytes(svg.encode("utf-8"), "image/svg+xml; charset=utf-8")
             return
 
         if path in ("/api/status", "/status"):
             if not self._check_pin():
                 return
+            self.server.notify_client_paired(client_ip, ua)
             status = self.server.engine.status()
             status["ok"] = True
             status["pin_required"] = bool(self.server.pin)
+            status["mdns_host"] = f"{get_mdns_hostname()}:{self.server.server_address[1]}"
             self._send_json(status)
             return
 
         if path == "/healthz":
-            self._send_json({"ok": True})
+            self._send_json({"ok": True, "pair_epoch": self.server.pair_epoch})
             return
 
         self._send_json({"ok": False, "error": "Not found"}, status=HTTPStatus.NOT_FOUND)
@@ -218,17 +352,13 @@ class ControllerRequestHandler(BaseHTTPRequestHandler):
                 elif body.get("append_space"):
                     text = text + " "
 
-                wpm = _opt_int(body.get("wpm"))
-                countdown = _opt_float(body.get("countdown"), default=0.0)
-                punctuation_pauses = _opt_bool(body.get("punctuation_pauses"))
-                typo_rate = _opt_float_or_none(body.get("typo_rate"))
-
                 status = self.server.engine.enqueue(
                     text,
-                    wpm=wpm,
-                    countdown_sec=countdown,
-                    punctuation_pauses=punctuation_pauses,
-                    typo_rate=typo_rate,
+                    wpm=_opt_int(body.get("wpm")),
+                    countdown_sec=_opt_float(body.get("countdown"), default=0.0),
+                    punctuation_pauses=_opt_bool(body.get("punctuation_pauses")),
+                    typo_rate=_opt_float_or_none(body.get("typo_rate")),
+                    clean_text=_opt_bool(body.get("clean_text")),
                 )
                 self._send_json({"ok": True, **status})
                 return
@@ -249,6 +379,7 @@ class ControllerRequestHandler(BaseHTTPRequestHandler):
                     wpm=_opt_int(body.get("wpm")),
                     punctuation_pauses=_opt_bool(body.get("punctuation_pauses")),
                     typo_rate=_opt_float_or_none(body.get("typo_rate")),
+                    clean_text=_opt_bool(body.get("clean_text")),
                 )
                 self._send_json({"ok": True, **status})
                 return
@@ -312,7 +443,7 @@ def _opt_bool(val: Any) -> Optional[bool]:
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Headless Windows HTTP server for typing from Android Edge."
+        description="Headless Windows HTTP server + Stealth Tray QR pairing for Android Edge."
     )
     parser.add_argument(
         "--host",
@@ -335,6 +466,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--pin",
         default=None,
         help="Optional PIN required by the web UI / API on shared Wi-Fi networks.",
+    )
+    parser.add_argument(
+        "--no-tray",
+        action="store_true",
+        help="Disable the Windows system tray icon (100%% zero-icon background mode).",
+    )
+    parser.add_argument(
+        "--show-qr",
+        action="store_true",
+        help="Pop up the auto-closing QR code window immediately on launch.",
     )
     parser.add_argument(
         "--no-hotkeys",
@@ -373,7 +514,6 @@ def configure_logging(verbose: bool = False, log_file: Optional[str] = None) -> 
     handlers: list[logging.Handler] = []
     if log_file:
         handlers.append(logging.FileHandler(log_file, encoding="utf-8"))
-    # Under pythonw.exe on Windows, sys.stderr/sys.stdout can be None
     if sys.stdout is not None:
         handlers.append(logging.StreamHandler(sys.stdout))
     if not handlers:
@@ -400,7 +540,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         except Exception as exc:
             logger.error(
                 "Failed to initialize pynput keyboard controller (%s). "
-                "Ensure pynput is installed (`pip install pynput`) and an active desktop session is available.",
+                "Ensure dependencies are installed (`pip install -r requirements.txt`).",
                 exc,
             )
             return 1
@@ -423,20 +563,44 @@ def main(argv: Optional[list[str]] = None) -> int:
         quiet_requests=not args.verbose,
     )
 
+    actual_port = httpd.server_address[1]
+    qr_popup = QRPopupController(
+        port=actual_port,
+        pin=args.pin,
+        get_pair_epoch=lambda: httpd.pair_epoch,
+    )
+
+    tray_mgr: Optional[StealthTrayManager] = None
+    if not args.no_tray and not args.dry_run:
+        tray_mgr = StealthTrayManager(
+            engine=engine,
+            qr_popup=qr_popup,
+            on_exit=lambda: threading.Thread(target=httpd.shutdown, daemon=True).start(),
+        )
+        if tray_mgr.start():
+            logger.info(
+                "Stealth tray icon started (drag into Windows '^' tray overflow; right-click -> Show QR Code)."
+            )
+
+    if args.show_qr:
+        qr_popup.show()
+
     lan_ips = detect_lan_ips()
-    logger.info("Android-Write-on-PC server listening on %s:%d", args.host, args.port)
+    mdns_name = get_mdns_hostname()
+    logger.info("Android-Write-on-PC listening on %s:%d", args.host, actual_port)
     if lan_ips and args.host in ("0.0.0.0", ""):
         for ip in lan_ips:
-            logger.info("  Wi-Fi URL (Android Edge): http://%s:%d", ip, args.port)
+            logger.info("  Wi-Fi URL (Android Edge):  http://%s:%d", ip, actual_port)
+        logger.info("  Fixed .local Bookmark:     http://%s:%d", mdns_name, actual_port)
     logger.info(
-        "  USB ADB URL (after `adb reverse tcp:%d tcp:%d`): http://localhost:%d",
-        args.port,
-        args.port,
-        args.port,
+        "  USB ADB URL (`adb reverse tcp:%d tcp:%d`): http://localhost:%d",
+        actual_port,
+        actual_port,
+        actual_port,
     )
     if hotkey_listener is not None:
         logger.info(
-            "  Silent global hotkeys active: Pause/Resume=%s | Clear/Stop=%s",
+            "  Global Panic Hotkeys: Pause/Resume=%s | Emergency Clear=%s",
             args.pause_hotkey,
             args.clear_hotkey,
         )
@@ -447,6 +611,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         logger.info("Shutting down...")
     finally:
         httpd.server_close()
+        if tray_mgr is not None:
+            tray_mgr.stop()
         if hotkey_listener is not None:
             try:
                 hotkey_listener.stop()

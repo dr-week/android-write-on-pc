@@ -4,6 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <meta name="theme-color" content="#0b0f19" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
   <title>PC Keyboard Remote</title>
   <style>
     :root {
@@ -11,14 +16,15 @@
       --surface: #131a2a;
       --surface-2: #1b2438;
       --border: #28344f;
-      --text: #f1f5f9;
+      --text: #f8fafc;
       --muted: #94a3b8;
-      --accent: #3b82f6;
-      --accent-hover: #2563eb;
-      --success: #10b981;
-      --warning: #f59e0b;
-      --danger: #ef4444;
-      --radius: 14px;
+      --blue: #3b82f6;
+      --blue-glow: rgba(59, 130, 246, 0.28);
+      --orange: #f59e0b;
+      --orange-glow: rgba(245, 158, 11, 0.28);
+      --red: #ef4444;
+      --red-glow: rgba(239, 68, 68, 0.28);
+      --radius: 16px;
     }
 
     * {
@@ -36,93 +42,76 @@
     }
 
     .app {
-      max-width: 540px;
+      max-width: 520px;
       margin: 0 auto;
-      padding: 14px 14px 28px;
+      padding: 12px 14px 32px;
       display: flex;
       flex-direction: column;
-      gap: 12px;
+      gap: 11px;
     }
 
-    .topbar {
+    /* Live Connection Pill Header */
+    .header-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 10px;
-      padding: 10px 14px;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
     }
 
-    .status-group {
-      display: flex;
+    .conn-pill {
+      display: inline-flex;
       align-items: center;
-      gap: 10px;
-      min-width: 0;
+      gap: 8px;
+      padding: 7px 13px;
+      border-radius: 999px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      font-size: 0.85rem;
+      font-weight: 650;
+      letter-spacing: 0.01em;
     }
 
     .dot {
-      width: 11px;
-      height: 11px;
+      width: 10px;
+      height: 10px;
       border-radius: 50%;
-      background: var(--success);
+      background: var(--blue);
+      box-shadow: 0 0 0 4px var(--blue-glow);
       flex-shrink: 0;
-      box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18);
       transition: background 0.2s ease, box-shadow 0.2s ease;
     }
 
-    .dot.typing {
-      background: var(--accent);
-      box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.25);
+    .conn-pill.active .dot {
+      background: var(--orange);
+      box-shadow: 0 0 0 4px var(--orange-glow);
     }
 
-    .dot.countdown, .dot.paused {
-      background: var(--warning);
-      box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.24);
+    .conn-pill.disconnected {
+      border-color: rgba(239, 68, 68, 0.45);
+      color: #fca5a5;
     }
 
-    .dot.offline {
-      background: var(--danger);
-      box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.24);
+    .conn-pill.disconnected .dot {
+      background: var(--red);
+      box-shadow: 0 0 0 4px var(--red-glow);
     }
 
-    .status-title {
-      font-weight: 600;
-      font-size: 0.95rem;
+    .host-hint {
+      font-size: 0.76rem;
+      color: var(--muted);
+      text-align: right;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
 
-    .status-meta {
-      font-size: 0.8rem;
-      color: var(--muted);
-      font-variant-numeric: tabular-nums;
-      text-align: right;
-    }
-
-    .progress-wrap {
-      height: 4px;
-      background: var(--surface-2);
-      border-radius: 999px;
-      overflow: hidden;
-      margin-top: -6px;
-    }
-
-    .progress-bar {
-      height: 100%;
-      width: 0%;
-      background: linear-gradient(90deg, var(--accent), #60a5fa);
-      transition: width 0.2s ease;
-    }
-
+    /* PIN Unlock Banner */
     .pin-box {
       display: none;
       gap: 8px;
       padding: 10px 12px;
       background: rgba(245, 158, 11, 0.1);
-      border: 1px solid rgba(245, 158, 11, 0.4);
+      border: 1px solid rgba(245, 158, 11, 0.45);
       border-radius: var(--radius);
       align-items: center;
     }
@@ -135,12 +124,13 @@
       flex: 1;
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 9px;
+      border-radius: 10px;
       color: var(--text);
-      padding: 9px 11px;
+      padding: 10px 12px;
       font-size: 0.95rem;
     }
 
+    /* Large Top Text Box */
     .editor-card {
       background: var(--surface);
       border: 1px solid var(--border);
@@ -148,33 +138,33 @@
       padding: 12px;
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 9px;
     }
 
     textarea {
       width: 100%;
-      min-height: 175px;
+      min-height: 185px;
       resize: vertical;
       background: #0d1322;
       color: var(--text);
       border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 12px;
-      font-size: 1.02rem;
+      border-radius: 12px;
+      padding: 13px;
+      font-size: 1.05rem;
       line-height: 1.45;
       font-family: inherit;
       outline: none;
     }
 
     textarea:focus {
-      border-color: var(--accent);
+      border-color: var(--blue);
     }
 
     .editor-footer {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      font-size: 0.8rem;
+      font-size: 0.79rem;
       color: var(--muted);
       gap: 8px;
       flex-wrap: wrap;
@@ -189,10 +179,10 @@
       background: var(--surface-2);
       color: var(--muted);
       border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 5px 10px;
-      font-size: 0.78rem;
-      font-weight: 500;
+      border-radius: 9px;
+      padding: 6px 11px;
+      font-size: 0.79rem;
+      font-weight: 600;
       cursor: pointer;
     }
 
@@ -201,39 +191,49 @@
       color: var(--text);
     }
 
-    .primary-controls {
+    /* One-Thumb Oversized Action Buttons */
+    .thumb-actions {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .thumb-secondary {
       display: grid;
-      grid-template-columns: 1.35fr 1fr 0.85fr;
-      gap: 8px;
+      grid-template-columns: 1.2fr 0.8fr;
+      gap: 9px;
     }
 
     button.ctrl {
       border: none;
-      border-radius: 12px;
-      padding: 14px 12px;
-      font-size: 0.98rem;
-      font-weight: 650;
+      border-radius: 14px;
+      padding: 16px 14px;
+      font-size: 1.05rem;
+      font-weight: 700;
       color: #fff;
       cursor: pointer;
       display: flex;
       align-items: center;
       justify-content: center;
-      gap: 6px;
-      min-height: 50px;
-      transition: transform 0.06s ease, opacity 0.15s ease;
+      gap: 8px;
+      min-height: 56px;
+      transition: transform 0.06s ease, opacity 0.15s ease, background 0.15s ease;
     }
 
     button.ctrl:active {
-      transform: scale(0.98);
+      transform: scale(0.985);
     }
 
     button.ctrl:disabled {
-      opacity: 0.5;
+      opacity: 0.55;
       cursor: not-allowed;
     }
 
     .btn-send {
-      background: var(--accent);
+      background: linear-gradient(180deg, #3b82f6, #2563eb);
+      box-shadow: 0 6px 18px rgba(37, 99, 235, 0.32);
+      font-size: 1.1rem;
+      min-height: 58px;
     }
 
     .btn-pause {
@@ -243,74 +243,128 @@
     }
 
     .btn-pause.is-paused {
-      background: var(--warning);
-      border-color: var(--warning) !important;
+      background: var(--orange);
+      border-color: var(--orange) !important;
       color: #0b0f19 !important;
     }
 
     .btn-clear {
-      background: rgba(239, 68, 68, 0.16);
+      background: rgba(239, 68, 68, 0.15);
       border: 1px solid rgba(239, 68, 68, 0.45) !important;
       color: #fca5a5 !important;
     }
 
+    /* 1-Line Live Queue Strip */
+    .queue-strip {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 13px;
+      padding: 10px 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .queue-line {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 0.85rem;
+    }
+
+    .queue-preview {
+      color: var(--text);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-width: 0;
+      flex: 1;
+      font-weight: 500;
+    }
+
+    .queue-preview.idle {
+      color: var(--muted);
+    }
+
+    .queue-remaining {
+      color: #93c5fd;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+
+    .progress-track {
+      height: 4px;
+      background: var(--surface-2);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--blue), #60a5fa);
+      transition: width 0.25s ease;
+    }
+
+    /* Simple Speed Presets & Safety Toggles */
     .panel {
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: var(--radius);
-      padding: 13px 14px;
+      padding: 13px;
       display: flex;
       flex-direction: column;
-      gap: 12px;
+      gap: 11px;
     }
 
-    .slider-header {
-      display: flex;
-      justify-content: space-between;
-      align-items: baseline;
+    .panel-title {
+      font-size: 0.82rem;
+      font-weight: 650;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
     }
 
-    .slider-label {
-      font-size: 0.88rem;
-      font-weight: 600;
-      color: var(--text);
-    }
-
-    .slider-val {
-      font-size: 0.95rem;
-      font-weight: 700;
-      color: #60a5fa;
-      font-variant-numeric: tabular-nums;
-    }
-
-    input[type="range"] {
-      width: 100%;
-      accent-color: var(--accent);
-      height: 28px;
-      margin: 0;
-    }
-
-    .speed-presets {
+    .speed-toggles {
       display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 6px;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
     }
 
-    .preset-btn {
+    .speed-btn {
       background: var(--surface-2);
       border: 1px solid var(--border);
-      color: var(--muted);
-      border-radius: 8px;
-      padding: 7px 4px;
-      font-size: 0.78rem;
-      font-weight: 600;
+      color: var(--text);
+      border-radius: 12px;
+      padding: 11px 6px;
       cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+      transition: border-color 0.15s ease, background 0.15s ease;
     }
 
-    .preset-btn.active {
-      border-color: var(--accent);
+    .speed-btn .s-name {
+      font-size: 0.92rem;
+      font-weight: 700;
+    }
+
+    .speed-btn .s-sub {
+      font-size: 0.72rem;
+      color: var(--muted);
+    }
+
+    .speed-btn.active {
+      border-color: var(--blue);
+      background: rgba(59, 130, 246, 0.16);
+    }
+
+    .speed-btn.active .s-name {
       color: #93c5fd;
-      background: rgba(59, 130, 246, 0.14);
     }
 
     .toggles-grid {
@@ -326,19 +380,74 @@
       gap: 8px;
       background: var(--surface-2);
       border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 9px 11px;
+      border-radius: 11px;
+      padding: 10px 11px;
       font-size: 0.82rem;
+      font-weight: 550;
       color: var(--text);
       cursor: pointer;
       user-select: none;
     }
 
     .chip-toggle input {
-      width: 17px;
-      height: 17px;
-      accent-color: var(--accent);
+      width: 18px;
+      height: 18px;
+      accent-color: var(--blue);
       margin: 0;
+    }
+
+    /* Collapsible Fine-Tune & Extra Keys */
+    details.advanced {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 10px 13px;
+    }
+
+    details.advanced summary {
+      cursor: pointer;
+      font-size: 0.83rem;
+      font-weight: 600;
+      color: var(--muted);
+      user-select: none;
+      list-style: none;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    details.advanced summary::-webkit-details-marker {
+      display: none;
+    }
+
+    details.advanced summary::after {
+      content: "▾";
+      font-size: 0.9rem;
+    }
+
+    details.advanced[open] summary::after {
+      content: "▴";
+    }
+
+    .adv-body {
+      margin-top: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .slider-row {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.83rem;
+      color: var(--muted);
+    }
+
+    input[type="range"] {
+      width: 100%;
+      accent-color: var(--blue);
+      height: 28px;
+      margin: 4px 0 0;
     }
 
     .quick-keys {
@@ -352,9 +461,9 @@
       border: 1px solid var(--border);
       border-radius: 10px;
       color: var(--text);
-      padding: 10px 6px;
+      padding: 11px 6px;
       font-size: 0.82rem;
-      font-weight: 600;
+      font-weight: 650;
       cursor: pointer;
     }
 
@@ -364,20 +473,22 @@
 
     .toast {
       position: fixed;
-      bottom: 16px;
+      bottom: 18px;
       left: 50%;
       transform: translateX(-50%);
       background: #1e293b;
       border: 1px solid var(--border);
       color: var(--text);
-      padding: 9px 15px;
+      padding: 10px 16px;
       border-radius: 999px;
-      font-size: 0.84rem;
-      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      font-size: 0.85rem;
+      font-weight: 550;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
       opacity: 0;
       pointer-events: none;
       transition: opacity 0.2s ease;
       z-index: 20;
+      white-space: nowrap;
     }
 
     .toast.show {
@@ -387,105 +498,134 @@
 </head>
 <body>
   <main class="app">
-    <header class="topbar">
-      <div class="status-group">
-        <span id="statusDot" class="dot"></span>
-        <span id="statusTitle" class="status-title">Ready to Type</span>
+    <!-- Live Connection Pill (pings every 3s) -->
+    <header class="header-row">
+      <div id="connPill" class="conn-pill">
+        <span class="dot"></span>
+        <span id="connText">Connecting…</span>
       </div>
-      <div id="statusMeta" class="status-meta">0 queued</div>
+      <div id="hostHint" class="host-hint"></div>
     </header>
 
-    <div class="progress-wrap" aria-hidden="true">
-      <div id="progressBar" class="progress-bar"></div>
-    </div>
-
     <div id="pinBox" class="pin-box">
-      <input id="pinInput" type="password" inputmode="numeric" placeholder="Server PIN required" autocomplete="off" />
+      <input id="pinInput" type="password" inputmode="numeric" placeholder="Enter PC PIN" autocomplete="off" />
       <button id="savePinBtn" class="btn-mini" type="button">Unlock</button>
     </div>
 
+    <!-- Top Text Box for Voice Dictation or Paste -->
     <section class="editor-card">
       <textarea
         id="textInput"
-        placeholder="Type, paste, or tap your Android keyboard mic to dictate..."
+        placeholder="Tap here to paste or hit your keyboard's mic button to dictate…"
         autocapitalize="sentences"
         spellcheck="true"
       ></textarea>
       <div class="editor-footer">
-        <span id="charCount">0 chars · ~0s at 65 WPM</span>
+        <span id="charCount">0 chars · ~0s</span>
         <div class="mini-actions">
           <button id="pasteBtn" class="btn-mini" type="button">Paste</button>
-          <button id="restoreBtn" class="btn-mini" type="button" hidden>Restore Last</button>
-          <button id="clearBoxBtn" class="btn-mini" type="button">Clear Box</button>
+          <button id="restoreBtn" class="btn-mini" type="button" hidden>Undo Clear</button>
+          <button id="clearBoxBtn" class="btn-mini" type="button">Clear Text</button>
         </div>
       </div>
     </section>
 
-    <section class="primary-controls">
-      <button id="sendBtn" class="ctrl btn-send" type="button">Send &amp; Type</button>
-      <button id="pauseBtn" class="ctrl btn-pause" type="button">Pause</button>
-      <button id="clearQueueBtn" class="ctrl btn-clear" type="button">Stop</button>
+    <!-- Three Oversized One-Thumb Buttons -->
+    <section class="thumb-actions">
+      <button id="sendBtn" class="ctrl btn-send" type="button">Send to Queue</button>
+      <div class="thumb-secondary">
+        <button id="pauseBtn" class="ctrl btn-pause" type="button">Pause / Resume</button>
+        <button id="clearQueueBtn" class="ctrl btn-clear" type="button">Clear</button>
+      </div>
     </section>
 
+    <!-- 1-Line Live Queue Strip -->
+    <section class="queue-strip" aria-live="polite">
+      <div class="queue-line">
+        <span id="queuePreview" class="queue-preview idle">Queue empty — ready on Windows</span>
+        <span id="queueRemaining" class="queue-remaining">0 left</span>
+      </div>
+      <div class="progress-track">
+        <div id="progressFill" class="progress-fill"></div>
+      </div>
+    </section>
+
+    <!-- Plain Speed Toggles & Focus/Text Guards -->
     <section class="panel">
-      <div>
-        <div class="slider-header">
-          <span class="slider-label">Typing Speed</span>
-          <span id="wpmLabel" class="slider-val">65 WPM</span>
-        </div>
-        <input id="wpmSlider" type="range" min="25" max="220" step="5" value="65" />
-      </div>
-
-      <div class="speed-presets">
-        <button class="preset-btn" type="button" data-wpm="45">45 Slow</button>
-        <button class="preset-btn active" type="button" data-wpm="65">65 Natural</button>
-        <button class="preset-btn" type="button" data-wpm="95">95 Fast</button>
-        <button class="preset-btn" type="button" data-wpm="220">Burst</button>
+      <span class="panel-title">Typing Pace</span>
+      <div class="speed-toggles">
+        <button class="speed-btn" type="button" data-wpm="38">
+          <span class="s-name">Very Slow</span>
+          <span class="s-sub">Read / switch</span>
+        </button>
+        <button class="speed-btn active" type="button" data-wpm="65">
+          <span class="s-name">Human</span>
+          <span class="s-sub">Steady pace</span>
+        </button>
+        <button class="speed-btn" type="button" data-wpm="105">
+          <span class="s-name">Quick</span>
+          <span class="s-sub">Fast flow</span>
+        </button>
       </div>
 
       <div class="toggles-grid">
         <label class="chip-toggle">
           <span>3s Focus Delay</span>
-          <input id="countdownToggle" type="checkbox" />
+          <input id="countdownToggle" type="checkbox" checked />
+        </label>
+        <label class="chip-toggle">
+          <span>Smart Clean Text</span>
+          <input id="cleanToggle" type="checkbox" checked />
         </label>
         <label class="chip-toggle">
           <span>Sentence Pauses</span>
           <input id="pausesToggle" type="checkbox" checked />
         </label>
         <label class="chip-toggle">
-          <span>Add Enter at End</span>
+          <span>Enter at End</span>
           <input id="newlineToggle" type="checkbox" />
-        </label>
-        <label class="chip-toggle">
-          <span>Subtle Typos (2%)</span>
-          <input id="typoToggle" type="checkbox" />
         </label>
       </div>
     </section>
 
-    <section class="panel">
-      <span class="slider-label">Quick PC Keys</span>
-      <div class="quick-keys">
-        <button class="key-btn" type="button" data-key="backspace">⌫ Bksp</button>
-        <button class="key-btn" type="button" data-key="space">Space</button>
-        <button class="key-btn" type="button" data-key="tab">⇥ Tab</button>
-        <button class="key-btn" type="button" data-key="enter">↵ Enter</button>
+    <!-- Extra Tools tucked neatly below main thumb zone -->
+    <details class="advanced">
+      <summary>Quick PC Keys &amp; Fine-Tune</summary>
+      <div class="adv-body">
+        <div class="quick-keys">
+          <button class="key-btn" type="button" data-key="backspace">⌫ Bksp</button>
+          <button class="key-btn" type="button" data-key="space">Space</button>
+          <button class="key-btn" type="button" data-key="tab">⇥ Tab</button>
+          <button class="key-btn" type="button" data-key="enter">↵ Enter</button>
+        </div>
+
+        <div>
+          <div class="slider-row">
+            <span>Custom Speed</span>
+            <strong id="wpmLabel">65 WPM</strong>
+          </div>
+          <input id="wpmSlider" type="range" min="25" max="220" step="1" value="65" />
+        </div>
+
+        <label class="chip-toggle">
+          <span>Subtle Human Typos + Backspace (2%)</span>
+          <input id="typoToggle" type="checkbox" />
+        </label>
       </div>
-    </section>
+    </details>
   </main>
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script>
     (() => {
-      const STORAGE_KEY = "awopc_prefs_v1";
-      const DRAFT_KEY = "awopc_draft_v1";
+      const STORAGE_KEY = "awopc_prefs_v2";
+      const DRAFT_KEY = "awopc_draft_v2";
 
       const el = {
-        statusDot: document.getElementById("statusDot"),
-        statusTitle: document.getElementById("statusTitle"),
-        statusMeta: document.getElementById("statusMeta"),
-        progressBar: document.getElementById("progressBar"),
+        connPill: document.getElementById("connPill"),
+        connText: document.getElementById("connText"),
+        hostHint: document.getElementById("hostHint"),
         pinBox: document.getElementById("pinBox"),
         pinInput: document.getElementById("pinInput"),
         savePinBtn: document.getElementById("savePinBtn"),
@@ -497,35 +637,55 @@
         sendBtn: document.getElementById("sendBtn"),
         pauseBtn: document.getElementById("pauseBtn"),
         clearQueueBtn: document.getElementById("clearQueueBtn"),
+        queuePreview: document.getElementById("queuePreview"),
+        queueRemaining: document.getElementById("queueRemaining"),
+        progressFill: document.getElementById("progressFill"),
         wpmSlider: document.getElementById("wpmSlider"),
         wpmLabel: document.getElementById("wpmLabel"),
         countdownToggle: document.getElementById("countdownToggle"),
+        cleanToggle: document.getElementById("cleanToggle"),
         pausesToggle: document.getElementById("pausesToggle"),
         newlineToggle: document.getElementById("newlineToggle"),
         typoToggle: document.getElementById("typoToggle"),
         toast: document.getElementById("toast"),
-        presetBtns: Array.from(document.querySelectorAll(".preset-btn")),
+        speedBtns: Array.from(document.querySelectorAll(".speed-btn")),
         keyBtns: Array.from(document.querySelectorAll(".key-btn")),
       };
 
       let lastSentText = "";
       let serverPaused = false;
+      let sendCooldown = false;
+      let pollTimer = null;
       let settingsTimer = null;
       let toastTimer = null;
 
       function loadPrefs() {
+        // Capture ?pin= query param from scanned QR code automatically
+        const urlParams = new URLSearchParams(window.location.search);
+        const qrPin = urlParams.get("pin");
+
         try {
           const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
           if (saved.wpm) el.wpmSlider.value = saved.wpm;
           if (typeof saved.countdown === "boolean") el.countdownToggle.checked = saved.countdown;
+          if (typeof saved.clean === "boolean") el.cleanToggle.checked = saved.clean;
           if (typeof saved.pauses === "boolean") el.pausesToggle.checked = saved.pauses;
           if (typeof saved.newline === "boolean") el.newlineToggle.checked = saved.newline;
           if (typeof saved.typos === "boolean") el.typoToggle.checked = saved.typos;
           if (saved.pin) el.pinInput.value = saved.pin;
         } catch (_) {}
+
+        if (qrPin) {
+          el.pinInput.value = qrPin;
+          savePrefs();
+          if (window.history && window.history.replaceState) {
+            window.history.replaceState({}, document.title, window.location.pathname);
+          }
+        }
+
         const savedDraft = localStorage.getItem(DRAFT_KEY);
         if (savedDraft) el.textInput.value = savedDraft;
-        syncWpmUI();
+        syncSpeedUI();
         updateCharEstimate();
       }
 
@@ -534,6 +694,7 @@
           localStorage.setItem(STORAGE_KEY, JSON.stringify({
             wpm: Number(el.wpmSlider.value),
             countdown: el.countdownToggle.checked,
+            clean: el.cleanToggle.checked,
             pauses: el.pausesToggle.checked,
             newline: el.newlineToggle.checked,
             typos: el.typoToggle.checked,
@@ -546,13 +707,13 @@
         el.toast.textContent = msg;
         el.toast.classList.add("show");
         clearTimeout(toastTimer);
-        toastTimer = setTimeout(() => el.toast.classList.remove("show"), 1900);
+        toastTimer = setTimeout(() => el.toast.classList.remove("show"), 2000);
       }
 
-      function syncWpmUI() {
+      function syncSpeedUI() {
         const wpm = Number(el.wpmSlider.value);
         el.wpmLabel.textContent = wpm >= 220 ? "Burst (Max)" : `${wpm} WPM`;
-        el.presetBtns.forEach((btn) => {
+        el.speedBtns.forEach((btn) => {
           btn.classList.toggle("active", Number(btn.dataset.wpm) === wpm);
         });
       }
@@ -561,83 +722,129 @@
         const len = el.textInput.value.length;
         const wpm = Number(el.wpmSlider.value);
         const estSec = len === 0 ? 0 : (wpm >= 220 ? Math.ceil(len * 0.015) : Math.ceil((len / 5) * (60 / wpm)));
-        const label = wpm >= 220 ? "Burst" : `${wpm} WPM`;
-        el.charCount.textContent = `${len} chars · ~${estSec}s at ${label}`;
+        el.charCount.textContent = `${len} chars · ~${estSec}s`;
       }
 
       async function apiFetch(path, method = "GET", payload = null) {
         const headers = {};
         const pin = el.pinInput.value.trim();
         if (pin) headers["X-Auth-Pin"] = pin;
-        const opts = { method, headers, cache: "no-store" };
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 2600);
+        const opts = { method, headers, cache: "no-store", signal: controller.signal };
         if (payload !== null) {
           headers["Content-Type"] = "application/json";
           opts.body = JSON.stringify(payload);
         }
-        const res = await fetch(path, opts);
-        const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
-        if (res.status === 401 || data.pin_required && !data.ok) {
-          el.pinBox.classList.add("visible");
-        } else if (data.ok) {
-          el.pinBox.classList.remove("visible");
+        try {
+          const res = await fetch(path, opts);
+          const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+          if (res.status === 401 || (data.pin_required && !data.ok)) {
+            el.pinBox.classList.add("visible");
+          } else if (data.ok) {
+            el.pinBox.classList.remove("visible");
+          }
+          return data;
+        } finally {
+          clearTimeout(timeoutId);
         }
-        return data;
       }
 
       function renderStatus(data) {
         if (!data || !data.ok) {
-          el.statusDot.className = "dot offline";
-          el.statusTitle.textContent = data && data.pin_required ? "PIN Required" : "PC Unreachable";
-          el.statusMeta.textContent = "check Wi-Fi / ADB";
+          el.connPill.className = "conn-pill disconnected";
+          el.connText.textContent = data && data.pin_required ? "PIN Locked" : "Disconnected";
           return;
         }
 
-        serverPaused = Boolean(data.paused);
-        el.pauseBtn.classList.toggle("is-paused", serverPaused);
-        el.pauseBtn.textContent = serverPaused ? "Resume" : "Pause";
-
-        const state = data.state || "idle";
-        el.statusDot.className = `dot ${state}`;
-
-        if (state === "countdown") {
-          el.statusTitle.textContent = `Starting in ${data.countdown_remaining.toFixed(1)}s...`;
-        } else if (state === "paused") {
-          el.statusTitle.textContent = "Paused";
-        } else if (state === "typing") {
-          el.statusTitle.textContent = `Typing (${data.active_job_typed}/${data.active_job_total})`;
-        } else {
-          el.statusTitle.textContent = "Ready to Type";
+        if (data.mdns_host) {
+          el.hostHint.textContent = data.mdns_host;
         }
 
-        el.statusMeta.textContent = data.remaining_chars > 0
-          ? `${data.remaining_chars} left`
-          : `${data.total_typed_chars || 0} typed`;
+        serverPaused = Boolean(data.paused);
+        const state = data.state || "idle";
+        const rem = Number(data.remaining_chars || 0);
+
+        // Connection pill: Blue when Connected & idle, Orange when actively typing/countdown/paused
+        if (state === "typing") {
+          el.connPill.className = "conn-pill active";
+          el.connText.textContent = "Connected · Typing";
+        } else if (state === "countdown") {
+          el.connPill.className = "conn-pill active";
+          el.connText.textContent = `Connected · Starting ${Number(data.countdown_remaining || 0).toFixed(1)}s`;
+        } else if (serverPaused || state === "paused") {
+          el.connPill.className = "conn-pill active";
+          el.connText.textContent = "Connected · Paused";
+        } else {
+          el.connPill.className = "conn-pill";
+          el.connText.textContent = "Connected";
+        }
+
+        el.pauseBtn.classList.toggle("is-paused", serverPaused);
+        el.pauseBtn.textContent = serverPaused ? "Resume Typing" : "Pause / Resume";
+
+        // 1-Line Live Queue Strip
+        el.queueRemaining.textContent = rem > 0 ? `${rem} chars left` : "Done";
+        if (rem > 0 || state === "typing" || state === "countdown") {
+          el.queuePreview.classList.remove("idle");
+          const snippet = data.current_preview || "Preparing text…";
+          el.queuePreview.textContent = state === "countdown"
+            ? `Focus Chrome window (${Number(data.countdown_remaining || 0).toFixed(1)}s): ${snippet}`
+            : `“${snippet}”`;
+        } else if (serverPaused) {
+          el.queuePreview.classList.add("idle");
+          el.queuePreview.textContent = "Paused — tap Resume when ready";
+        } else {
+          el.queuePreview.classList.add("idle");
+          el.queuePreview.textContent = data.total_typed_chars > 0
+            ? `Finished (${data.total_typed_chars} chars typed)`
+            : "Queue empty — ready on Windows";
+        }
 
         const pct = data.active_job_total > 0
           ? Math.min(100, Math.round((data.active_job_typed / data.active_job_total) * 100))
           : 0;
-        el.progressBar.style.width = `${pct}%`;
+        el.progressFill.style.width = `${pct}%`;
+
+        // Adaptive polling: faster updates while actively typing/counting down, 3s heartbeat when idle
+        scheduleNextPoll(state === "idle" ? 3000 : 850);
+      }
+
+      function scheduleNextPoll(delayMs) {
+        clearTimeout(pollTimer);
+        pollTimer = setTimeout(pollStatus, delayMs);
       }
 
       async function pollStatus() {
-        if (document.visibilityState === "hidden") return;
+        if (document.visibilityState === "hidden") {
+          scheduleNextPoll(3000);
+          return;
+        }
         try {
           const data = await apiFetch("/api/status");
           renderStatus(data);
         } catch (_) {
           renderStatus(null);
+          scheduleNextPoll(3000);
         }
       }
 
       async function sendText() {
+        if (sendCooldown) return;
         const text = el.textInput.value;
         if (!text && !el.newlineToggle.checked) {
-          showToast("Enter or dictate text first");
+          showToast("Paste or dictate text first");
           el.textInput.focus();
           return;
         }
 
+        // Disable Send button for 1 full second to prevent double-tap duplicate paragraphs
+        sendCooldown = true;
         el.sendBtn.disabled = true;
+        const origLabel = el.sendBtn.textContent;
+        el.sendBtn.textContent = "Sending…";
+
+        let succeeded = false;
         try {
           const data = await apiFetch("/type", "POST", {
             text,
@@ -645,12 +852,15 @@
             countdown: el.countdownToggle.checked ? 3.0 : 0.0,
             punctuation_pauses: el.pausesToggle.checked,
             typo_rate: el.typoToggle.checked ? 0.02 : 0.0,
+            clean_text: el.cleanToggle.checked,
             append_newline: el.newlineToggle.checked,
           });
           if (!data.ok) {
-            showToast(data.error || "Failed to send");
+            showToast(data.error || "Send failed");
             return;
           }
+          succeeded = true;
+          // Clear phone text box immediately after successful transfer to Windows queue
           if (text) {
             lastSentText = text;
             el.restoreBtn.hidden = false;
@@ -659,12 +869,22 @@
           localStorage.removeItem(DRAFT_KEY);
           updateCharEstimate();
           renderStatus(data);
-          showToast(el.countdownToggle.checked ? "Countdown started (3s)" : "Queued on PC");
+          el.sendBtn.textContent = "Queued ✓";
+          showToast(
+            data.deduplicated
+              ? "Duplicate double-tap ignored"
+              : (el.countdownToggle.checked ? "Queued — typing starts in 3s" : "Queued on Windows")
+          );
         } catch (_) {
-          showToast("Connection failed — retry when online");
+          showToast("Disconnected — text kept safe in box");
           renderStatus(null);
         } finally {
-          el.sendBtn.disabled = false;
+          const cooldownMs = succeeded ? 1050 : 350;
+          setTimeout(() => {
+            sendCooldown = false;
+            el.sendBtn.disabled = false;
+            el.sendBtn.textContent = origLabel;
+          }, cooldownMs);
         }
       }
 
@@ -677,22 +897,24 @@
               wpm: Number(el.wpmSlider.value),
               punctuation_pauses: el.pausesToggle.checked,
               typo_rate: el.typoToggle.checked ? 0.02 : 0.0,
+              clean_text: el.cleanToggle.checked,
             });
             if (data.ok) renderStatus(data);
           } catch (_) {}
         }, 120);
       }
 
-      // Event bindings
+      // Event Listeners
       el.sendBtn.addEventListener("click", sendText);
 
       el.pauseBtn.addEventListener("click", async () => {
         try {
           const data = await apiFetch("/pause", "POST", { paused: !serverPaused });
           renderStatus(data);
-          showToast(data.paused ? "Paused" : "Resumed");
+          showToast(data.paused ? "Paused on PC" : "Resumed on PC");
         } catch (_) {
-          showToast("Could not reach PC");
+          showToast("Disconnected from PC");
+          renderStatus(null);
         }
       });
 
@@ -700,29 +922,30 @@
         try {
           const data = await apiFetch("/clear", "POST", {});
           renderStatus(data);
-          showToast("Stopped & queue cleared");
+          showToast("Stopped & PC queue cleared");
         } catch (_) {
-          showToast("Could not reach PC");
+          showToast("Disconnected from PC");
+          renderStatus(null);
         }
       });
 
-      el.wpmSlider.addEventListener("input", () => {
-        syncWpmUI();
-        updateCharEstimate();
-        pushLiveSettings();
-      });
-
-      el.presetBtns.forEach((btn) => {
+      el.speedBtns.forEach((btn) => {
         btn.addEventListener("click", () => {
           el.wpmSlider.value = btn.dataset.wpm;
-          syncWpmUI();
+          syncSpeedUI();
           updateCharEstimate();
           pushLiveSettings();
         });
       });
 
-      [el.countdownToggle, el.pausesToggle, el.newlineToggle, el.typoToggle].forEach((input) => {
-        input.addEventListener("change", pushLiveSettings);
+      el.wpmSlider.addEventListener("input", () => {
+        syncSpeedUI();
+        updateCharEstimate();
+        pushLiveSettings();
+      });
+
+      [el.countdownToggle, el.cleanToggle, el.pausesToggle, el.newlineToggle, el.typoToggle].forEach((inp) => {
+        inp.addEventListener("change", pushLiveSettings);
       });
 
       el.textInput.addEventListener("input", () => {
@@ -732,7 +955,6 @@
         } catch (_) {}
       });
 
-      // Ctrl+Enter shortcut if using hardware/tablet keyboard
       el.textInput.addEventListener("keydown", (ev) => {
         if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
           ev.preventDefault();
@@ -741,6 +963,10 @@
       });
 
       el.clearBoxBtn.addEventListener("click", () => {
+        if (el.textInput.value) {
+          lastSentText = el.textInput.value;
+          el.restoreBtn.hidden = false;
+        }
         el.textInput.value = "";
         localStorage.removeItem(DRAFT_KEY);
         updateCharEstimate();
@@ -756,7 +982,7 @@
 
       el.pasteBtn.addEventListener("click", async () => {
         if (!navigator.clipboard || !navigator.clipboard.readText) {
-          showToast("Long-press text box -> Paste (HTTP mode)");
+          showToast("Long-press inside box → Paste");
           el.textInput.focus();
           return;
         }
@@ -771,7 +997,7 @@
             updateCharEstimate();
           }
         } catch (_) {
-          showToast("Long-press text box -> Paste");
+          showToast("Long-press inside box → Paste");
           el.textInput.focus();
         }
       });
@@ -782,7 +1008,7 @@
             const data = await apiFetch("/key", "POST", { key: btn.dataset.key });
             if (data.ok) renderStatus(data);
           } catch (_) {
-            showToast("Could not reach PC");
+            showToast("Disconnected from PC");
           }
         });
       });
@@ -792,14 +1018,15 @@
         pollStatus();
       });
 
-      // Stateless recovery when returning to Android Edge after switching apps
+      // Instant reconnect ping when returning to Edge after app-switching or unlocking phone
       document.addEventListener("visibilitychange", () => {
-        if (document.visibilityState === "visible") pollStatus();
+        if (document.visibilityState === "visible") {
+          pollStatus();
+        }
       });
 
       loadPrefs();
       pollStatus();
-      setInterval(pollStatus, 900);
     })();
   </script>
 </body>

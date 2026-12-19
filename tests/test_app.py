@@ -11,12 +11,15 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from server import ControllerHTTPServer
+from tray_qr import build_pairing_url, build_qr_svg, get_mdns_hostname
 from typing_engine import (
     CadenceConfig,
     DryRunKeyboardBackend,
     TypingEngine,
     compute_char_delay_seconds,
+    extract_live_preview,
     get_neighbor_key,
+    sanitize_text_for_keyboard,
 )
 
 
@@ -27,6 +30,26 @@ def wait_until(predicate, timeout: float = 3.0) -> bool:
             return True
         time.sleep(0.015)
     return predicate()
+
+
+class TextCleanerAndPreviewTests(unittest.TestCase):
+    def test_dirty_text_smart_quotes_dashes_nbsp_newlines_and_emojis(self) -> None:
+        dirty = (
+            "“Hello\u00a0world” — testing ‘curly’ quotes… 🚀✨\r\n"
+            "\r\n"
+            "• Second paragraph – café résumé!\u200b"
+        )
+        cleaned = sanitize_text_for_keyboard(dirty)
+        self.assertEqual(
+            cleaned,
+            '"Hello world" -- testing \'curly\' quotes... \n\n* Second paragraph - cafe resume!',
+        )
+
+    def test_extract_live_preview_returns_current_sentence(self) -> None:
+        text = "First short sentence. Second active sentence is typing right now! Third one."
+        # Cursor inside second sentence
+        preview = extract_live_preview(text, index=30)
+        self.assertEqual(preview, "Second active sentence is typing right now!")
 
 
 class CadenceMathTests(unittest.TestCase):
@@ -43,19 +66,13 @@ class CadenceMathTests(unittest.TestCase):
             compute_char_delay_seconds("\n", "A", cfg, rng=rng) for _ in range(50)
         ]
 
-        avg_plain = sum(plain) / len(plain)
-        avg_comma = sum(comma) / len(comma)
-        avg_sentence = sum(sentence) / len(sentence)
-        avg_newline = sum(newline) / len(newline)
-
-        self.assertLess(avg_plain, avg_comma)
-        self.assertLess(avg_comma, avg_sentence)
-        self.assertLess(avg_sentence, avg_newline)
+        self.assertLess(sum(plain) / 50, sum(comma) / 50)
+        self.assertLess(sum(comma) / 50, sum(sentence) / 50)
+        self.assertLess(sum(sentence) / 50, sum(newline) / 50)
 
     def test_decimal_numbers_do_not_trigger_sentence_pause(self) -> None:
         cfg = CadenceConfig(wpm=65, punctuation_pauses=True)
         rng = random.Random(7)
-        # Period followed immediately by a digit ("3.14") shouldn't pause like sentence end
         decimal_delays = [
             compute_char_delay_seconds(".", "1", cfg, rng=rng) for _ in range(40)
         ]
@@ -79,34 +96,52 @@ class CadenceMathTests(unittest.TestCase):
 class TypingEngineBehaviorTests(unittest.TestCase):
     def test_types_full_text_and_handles_typos_accurately(self) -> None:
         backend = DryRunKeyboardBackend()
-        # No-op sleep for instant deterministic unit test execution
         engine = TypingEngine(
             backend=backend,
             sleep_fn=lambda _: None,
             rng=random.Random(123),
+            dedupe_window_sec=0.0,
         )
         try:
             text = "Hello, world! Writing from Edge on Android.\nSecond line."
             engine.enqueue(text, wpm=80, typo_rate=0.15)
             finished = wait_until(lambda: engine.status()["state"] == "idle")
             self.assertTrue(finished)
-            # Even with 15% typos + backspaces, final rendered buffer must match 100%
             self.assertEqual(backend.rendered_text(), text)
             self.assertIn("<backspace>", backend.events)
         finally:
             engine.shutdown()
 
-    def test_pause_resume_and_clear_queue(self) -> None:
+    def test_double_tap_duplicate_suppression(self) -> None:
+        backend = DryRunKeyboardBackend()
+        engine = TypingEngine(
+            backend=backend,
+            sleep_fn=lambda _: None,
+            rng=random.Random(5),
+            dedupe_window_sec=1.5,
+        )
+        try:
+            first = engine.enqueue("Same paragraph twice.", wpm=90)
+            second = engine.enqueue("Same paragraph twice.", wpm=90)
+            self.assertFalse(first["deduplicated"])
+            self.assertTrue(second["deduplicated"])
+            self.assertTrue(wait_until(lambda: engine.status()["state"] == "idle"))
+            self.assertEqual(backend.rendered_text(), "Same paragraph twice.")
+        finally:
+            engine.shutdown()
+
+    def test_pause_resume_exact_character_and_clear_queue(self) -> None:
         backend = DryRunKeyboardBackend()
         engine = TypingEngine(backend=backend, rng=random.Random(99))
         try:
             engine.set_paused(True)
-            engine.enqueue("First paragraph that should be paused.", wpm=45)
-            time.sleep(0.08)
+            engine.enqueue("First paragraph that should wait while paused.", wpm=65)
+            time.sleep(0.06)
             self.assertEqual(backend.rendered_text(), "")
-            self.assertTrue(engine.status()["paused"])
+            st = engine.status()
+            self.assertTrue(st["paused"])
+            self.assertIn("First paragraph", st["current_preview"])
 
-            # Clear while paused should wipe queue and reset state
             status = engine.clear()
             self.assertFalse(status["paused"])
             self.assertEqual(status["remaining_chars"], 0)
@@ -115,7 +150,7 @@ class TypingEngineBehaviorTests(unittest.TestCase):
             engine.shutdown()
 
 
-class HTTPServerIntegrationTests(unittest.TestCase):
+class QRAndHTTPServerTests(unittest.TestCase):
     def setUp(self) -> None:
         self.backend = DryRunKeyboardBackend()
         self.engine = TypingEngine(
@@ -145,8 +180,9 @@ class HTTPServerIntegrationTests(unittest.TestCase):
         method: str = "GET",
         payload: dict | None = None,
         pin: str | None = "2468",
+        user_agent: str = "PythonTest",
     ) -> tuple[int, dict | str]:
-        headers = {}
+        headers = {"User-Agent": user_agent}
         if pin is not None:
             headers["X-Auth-Pin"] = pin
         data = None
@@ -157,48 +193,67 @@ class HTTPServerIntegrationTests(unittest.TestCase):
         try:
             with urlopen(req, timeout=3) as resp:
                 raw = resp.read().decode("utf-8")
-                if "application/json" in resp.headers.get("Content-Type", ""):
+                ctype = resp.headers.get("Content-Type", "")
+                if "application/json" in ctype or "+json" in ctype:
                     return resp.status, json.loads(raw)
                 return resp.status, raw
         except HTTPError as err:
             raw = err.read().decode("utf-8")
             return err.code, json.loads(raw)
 
-    def test_serves_mobile_ui_without_pin_and_protects_api_with_pin(self) -> None:
-        status_code, html = self._request("/", pin=None)
-        self.assertEqual(status_code, 200)
-        self.assertIn("PC Keyboard Remote", html)
+    def test_qr_svg_mdns_and_phone_pairing_epoch(self) -> None:
+        self.assertTrue(get_mdns_hostname().endswith(".local"))
+        url = build_pairing_url(8000, pin="2468", ip="192.168.1.50")
+        self.assertEqual(url, "http://192.168.1.50:8000/?pin=2468")
+        svg = build_qr_svg(url)
+        self.assertIn("<svg", svg)
 
-        unauth_code, unauth_body = self._request("/api/status", pin=None)
-        self.assertEqual(unauth_code, 401)
-        self.assertTrue(unauth_body["pin_required"])
+        # Localhost desktop check does NOT bump pair_epoch
+        initial_epoch = self.httpd.pair_epoch
+        code, qr_html = self._request("/qr", pin=None)
+        self.assertEqual(code, 200)
+        self.assertIn("Scan to Pair Android Edge", qr_html)
+        self.assertEqual(self.httpd.pair_epoch, initial_epoch)
 
-        ok_code, ok_body = self._request("/api/status", pin="2468")
-        self.assertEqual(ok_code, 200)
-        self.assertTrue(ok_body["ok"])
+        # Android Edge loading `/` bumps pair_epoch (auto-closing QR popup trigger!)
+        code, html = self._request(
+            "/",
+            pin=None,
+            user_agent="Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36 EdgA/131.0",
+        )
+        self.assertEqual(code, 200)
+        self.assertIn("Send to Queue", html)
+        self.assertGreater(self.httpd.pair_epoch, initial_epoch)
 
-    def test_post_type_key_pause_and_clear_endpoints(self) -> None:
+        # PWA manifest & icon serve cleanly
+        m_code, manifest = self._request("/manifest.json", pin=None)
+        self.assertEqual(m_code, 200)
+        self.assertEqual(manifest["display"], "standalone")
+
+    def test_post_dirty_text_key_pause_and_clear_endpoints(self) -> None:
         code, res = self._request(
             "/type",
             method="POST",
-            payload={"text": "Seamless typing!", "wpm": 90, "append_newline": True},
+            payload={
+                "text": "“Smart quotes” — clean! 🎉",
+                "wpm": 90,
+                "append_newline": True,
+            },
         )
         self.assertEqual(code, 200)
         self.assertTrue(res["ok"])
 
         self.assertTrue(wait_until(lambda: self.engine.status()["state"] == "idle"))
-        self.assertEqual(self.backend.rendered_text(), "Seamless typing!\n")
+        self.assertEqual(self.backend.rendered_text(), '"Smart quotes" -- clean! \n')
 
-        # Test quick special key endpoint
         key_code, _ = self._request(
             "/key",
             method="POST",
             payload={"key": "backspace", "count": 2},
         )
         self.assertEqual(key_code, 200)
-        self.assertEqual(self.backend.rendered_text(), "Seamless typing")
+        self.assertEqual(self.backend.rendered_text(), '"Smart quotes" -- clean!')
 
-        # Test pause & clear endpoints
         p_code, p_body = self._request("/pause", method="POST", payload={"paused": True})
         self.assertEqual(p_code, 200)
         self.assertTrue(p_body["paused"])
