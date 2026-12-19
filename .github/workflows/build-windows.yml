@@ -4,13 +4,6 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
-    paths:
-      - "*.py"
-      - "static/**"
-      - "tests/**"
-      - "requirements.txt"
-      - "keyboard_bridge.spec"
-      - ".github/workflows/build-windows.yml"
   pull_request:
     branches: [main]
   workflow_dispatch:

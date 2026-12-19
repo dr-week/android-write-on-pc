@@ -87,20 +87,32 @@ class CloudflareTunnelUnitTests(unittest.TestCase):
             self.assertTrue(pin.isdigit())
 
     def test_mock_cloudflared_subprocess_lifecycle(self) -> None:
+        import sys
+
         with tempfile.TemporaryDirectory() as tmp:
-            fake_bin = Path(tmp) / "fake_cloudflared.sh"
-            fake_bin.write_text(
-                "#!/usr/bin/env bash\n"
-                "echo 'INF Requesting new Quick Tunnel on https://api.trycloudflare.com'\n"
-                "echo 'INF | https://amber-breeze-9012.trycloudflare.com |'\n"
-                "exec sleep 10\n",
-                encoding="utf-8",
-            )
-            fake_bin.chmod(0o755)
+            if sys.platform == "win32":
+                fake_bin = Path(tmp) / "fake_cloudflared.cmd"
+                fake_bin.write_text(
+                    "@echo off\r\n"
+                    "echo INF Requesting new Quick Tunnel on https://api.trycloudflare.com\r\n"
+                    "echo INF ^| https://amber-breeze-9012.trycloudflare.com ^|\r\n"
+                    "ping -n 11 127.0.0.1 >nul\r\n",
+                    encoding="utf-8",
+                )
+            else:
+                fake_bin = Path(tmp) / "fake_cloudflared.sh"
+                fake_bin.write_text(
+                    "#!/usr/bin/env bash\n"
+                    "echo 'INF Requesting new Quick Tunnel on https://api.trycloudflare.com'\n"
+                    "echo 'INF | https://amber-breeze-9012.trycloudflare.com |'\n"
+                    "exec sleep 10\n",
+                    encoding="utf-8",
+                )
+                fake_bin.chmod(0o755)
 
             mgr = CloudflareQuickTunnel(8000, binary_path=str(fake_bin))
             try:
-                url = mgr.start(wait_timeout=3.0)
+                url = mgr.start(wait_timeout=5.0)
                 self.assertEqual(url, "https://amber-breeze-9012.trycloudflare.com")
                 self.assertTrue(mgr.is_running)
             finally:
