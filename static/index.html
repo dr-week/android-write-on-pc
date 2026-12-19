@@ -1,0 +1,806 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0b0f19" />
+  <title>PC Keyboard Remote</title>
+  <style>
+    :root {
+      --bg: #0b0f19;
+      --surface: #131a2a;
+      --surface-2: #1b2438;
+      --border: #28344f;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #3b82f6;
+      --accent-hover: #2563eb;
+      --success: #10b981;
+      --warning: #f59e0b;
+      --danger: #ef4444;
+      --radius: 14px;
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      min-height: 100dvh;
+    }
+
+    .app {
+      max-width: 540px;
+      margin: 0 auto;
+      padding: 14px 14px 28px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+    }
+
+    .status-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .dot {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: var(--success);
+      flex-shrink: 0;
+      box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18);
+      transition: background 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    .dot.typing {
+      background: var(--accent);
+      box-shadow: 0 0 0 4px rgba(59, 130, 246, 0.25);
+    }
+
+    .dot.countdown, .dot.paused {
+      background: var(--warning);
+      box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.24);
+    }
+
+    .dot.offline {
+      background: var(--danger);
+      box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.24);
+    }
+
+    .status-title {
+      font-weight: 600;
+      font-size: 0.95rem;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .status-meta {
+      font-size: 0.8rem;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+      text-align: right;
+    }
+
+    .progress-wrap {
+      height: 4px;
+      background: var(--surface-2);
+      border-radius: 999px;
+      overflow: hidden;
+      margin-top: -6px;
+    }
+
+    .progress-bar {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--accent), #60a5fa);
+      transition: width 0.2s ease;
+    }
+
+    .pin-box {
+      display: none;
+      gap: 8px;
+      padding: 10px 12px;
+      background: rgba(245, 158, 11, 0.1);
+      border: 1px solid rgba(245, 158, 11, 0.4);
+      border-radius: var(--radius);
+      align-items: center;
+    }
+
+    .pin-box.visible {
+      display: flex;
+    }
+
+    .pin-box input {
+      flex: 1;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      color: var(--text);
+      padding: 9px 11px;
+      font-size: 0.95rem;
+    }
+
+    .editor-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    textarea {
+      width: 100%;
+      min-height: 175px;
+      resize: vertical;
+      background: #0d1322;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      font-size: 1.02rem;
+      line-height: 1.45;
+      font-family: inherit;
+      outline: none;
+    }
+
+    textarea:focus {
+      border-color: var(--accent);
+    }
+
+    .editor-footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 0.8rem;
+      color: var(--muted);
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .mini-actions {
+      display: flex;
+      gap: 6px;
+    }
+
+    .btn-mini {
+      background: var(--surface-2);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 5px 10px;
+      font-size: 0.78rem;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .btn-mini:active {
+      background: var(--border);
+      color: var(--text);
+    }
+
+    .primary-controls {
+      display: grid;
+      grid-template-columns: 1.35fr 1fr 0.85fr;
+      gap: 8px;
+    }
+
+    button.ctrl {
+      border: none;
+      border-radius: 12px;
+      padding: 14px 12px;
+      font-size: 0.98rem;
+      font-weight: 650;
+      color: #fff;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-height: 50px;
+      transition: transform 0.06s ease, opacity 0.15s ease;
+    }
+
+    button.ctrl:active {
+      transform: scale(0.98);
+    }
+
+    button.ctrl:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .btn-send {
+      background: var(--accent);
+    }
+
+    .btn-pause {
+      background: var(--surface-2);
+      border: 1px solid var(--border) !important;
+      color: var(--text) !important;
+    }
+
+    .btn-pause.is-paused {
+      background: var(--warning);
+      border-color: var(--warning) !important;
+      color: #0b0f19 !important;
+    }
+
+    .btn-clear {
+      background: rgba(239, 68, 68, 0.16);
+      border: 1px solid rgba(239, 68, 68, 0.45) !important;
+      color: #fca5a5 !important;
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 13px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .slider-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+    }
+
+    .slider-label {
+      font-size: 0.88rem;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .slider-val {
+      font-size: 0.95rem;
+      font-weight: 700;
+      color: #60a5fa;
+      font-variant-numeric: tabular-nums;
+    }
+
+    input[type="range"] {
+      width: 100%;
+      accent-color: var(--accent);
+      height: 28px;
+      margin: 0;
+    }
+
+    .speed-presets {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+    }
+
+    .preset-btn {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      border-radius: 8px;
+      padding: 7px 4px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .preset-btn.active {
+      border-color: var(--accent);
+      color: #93c5fd;
+      background: rgba(59, 130, 246, 0.14);
+    }
+
+    .toggles-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    .chip-toggle {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 9px 11px;
+      font-size: 0.82rem;
+      color: var(--text);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .chip-toggle input {
+      width: 17px;
+      height: 17px;
+      accent-color: var(--accent);
+      margin: 0;
+    }
+
+    .quick-keys {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 7px;
+    }
+
+    .key-btn {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      color: var(--text);
+      padding: 10px 6px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+
+    .key-btn:active {
+      background: var(--border);
+    }
+
+    .toast {
+      position: fixed;
+      bottom: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: #1e293b;
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 9px 15px;
+      border-radius: 999px;
+      font-size: 0.84rem;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease;
+      z-index: 20;
+    }
+
+    .toast.show {
+      opacity: 1;
+    }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <header class="topbar">
+      <div class="status-group">
+        <span id="statusDot" class="dot"></span>
+        <span id="statusTitle" class="status-title">Ready to Type</span>
+      </div>
+      <div id="statusMeta" class="status-meta">0 queued</div>
+    </header>
+
+    <div class="progress-wrap" aria-hidden="true">
+      <div id="progressBar" class="progress-bar"></div>
+    </div>
+
+    <div id="pinBox" class="pin-box">
+      <input id="pinInput" type="password" inputmode="numeric" placeholder="Server PIN required" autocomplete="off" />
+      <button id="savePinBtn" class="btn-mini" type="button">Unlock</button>
+    </div>
+
+    <section class="editor-card">
+      <textarea
+        id="textInput"
+        placeholder="Type, paste, or tap your Android keyboard mic to dictate..."
+        autocapitalize="sentences"
+        spellcheck="true"
+      ></textarea>
+      <div class="editor-footer">
+        <span id="charCount">0 chars · ~0s at 65 WPM</span>
+        <div class="mini-actions">
+          <button id="pasteBtn" class="btn-mini" type="button">Paste</button>
+          <button id="restoreBtn" class="btn-mini" type="button" hidden>Restore Last</button>
+          <button id="clearBoxBtn" class="btn-mini" type="button">Clear Box</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="primary-controls">
+      <button id="sendBtn" class="ctrl btn-send" type="button">Send &amp; Type</button>
+      <button id="pauseBtn" class="ctrl btn-pause" type="button">Pause</button>
+      <button id="clearQueueBtn" class="ctrl btn-clear" type="button">Stop</button>
+    </section>
+
+    <section class="panel">
+      <div>
+        <div class="slider-header">
+          <span class="slider-label">Typing Speed</span>
+          <span id="wpmLabel" class="slider-val">65 WPM</span>
+        </div>
+        <input id="wpmSlider" type="range" min="25" max="220" step="5" value="65" />
+      </div>
+
+      <div class="speed-presets">
+        <button class="preset-btn" type="button" data-wpm="45">45 Slow</button>
+        <button class="preset-btn active" type="button" data-wpm="65">65 Natural</button>
+        <button class="preset-btn" type="button" data-wpm="95">95 Fast</button>
+        <button class="preset-btn" type="button" data-wpm="220">Burst</button>
+      </div>
+
+      <div class="toggles-grid">
+        <label class="chip-toggle">
+          <span>3s Focus Delay</span>
+          <input id="countdownToggle" type="checkbox" />
+        </label>
+        <label class="chip-toggle">
+          <span>Sentence Pauses</span>
+          <input id="pausesToggle" type="checkbox" checked />
+        </label>
+        <label class="chip-toggle">
+          <span>Add Enter at End</span>
+          <input id="newlineToggle" type="checkbox" />
+        </label>
+        <label class="chip-toggle">
+          <span>Subtle Typos (2%)</span>
+          <input id="typoToggle" type="checkbox" />
+        </label>
+      </div>
+    </section>
+
+    <section class="panel">
+      <span class="slider-label">Quick PC Keys</span>
+      <div class="quick-keys">
+        <button class="key-btn" type="button" data-key="backspace">⌫ Bksp</button>
+        <button class="key-btn" type="button" data-key="space">Space</button>
+        <button class="key-btn" type="button" data-key="tab">⇥ Tab</button>
+        <button class="key-btn" type="button" data-key="enter">↵ Enter</button>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    (() => {
+      const STORAGE_KEY = "awopc_prefs_v1";
+      const DRAFT_KEY = "awopc_draft_v1";
+
+      const el = {
+        statusDot: document.getElementById("statusDot"),
+        statusTitle: document.getElementById("statusTitle"),
+        statusMeta: document.getElementById("statusMeta"),
+        progressBar: document.getElementById("progressBar"),
+        pinBox: document.getElementById("pinBox"),
+        pinInput: document.getElementById("pinInput"),
+        savePinBtn: document.getElementById("savePinBtn"),
+        textInput: document.getElementById("textInput"),
+        charCount: document.getElementById("charCount"),
+        pasteBtn: document.getElementById("pasteBtn"),
+        restoreBtn: document.getElementById("restoreBtn"),
+        clearBoxBtn: document.getElementById("clearBoxBtn"),
+        sendBtn: document.getElementById("sendBtn"),
+        pauseBtn: document.getElementById("pauseBtn"),
+        clearQueueBtn: document.getElementById("clearQueueBtn"),
+        wpmSlider: document.getElementById("wpmSlider"),
+        wpmLabel: document.getElementById("wpmLabel"),
+        countdownToggle: document.getElementById("countdownToggle"),
+        pausesToggle: document.getElementById("pausesToggle"),
+        newlineToggle: document.getElementById("newlineToggle"),
+        typoToggle: document.getElementById("typoToggle"),
+        toast: document.getElementById("toast"),
+        presetBtns: Array.from(document.querySelectorAll(".preset-btn")),
+        keyBtns: Array.from(document.querySelectorAll(".key-btn")),
+      };
+
+      let lastSentText = "";
+      let serverPaused = false;
+      let settingsTimer = null;
+      let toastTimer = null;
+
+      function loadPrefs() {
+        try {
+          const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
+          if (saved.wpm) el.wpmSlider.value = saved.wpm;
+          if (typeof saved.countdown === "boolean") el.countdownToggle.checked = saved.countdown;
+          if (typeof saved.pauses === "boolean") el.pausesToggle.checked = saved.pauses;
+          if (typeof saved.newline === "boolean") el.newlineToggle.checked = saved.newline;
+          if (typeof saved.typos === "boolean") el.typoToggle.checked = saved.typos;
+          if (saved.pin) el.pinInput.value = saved.pin;
+        } catch (_) {}
+        const savedDraft = localStorage.getItem(DRAFT_KEY);
+        if (savedDraft) el.textInput.value = savedDraft;
+        syncWpmUI();
+        updateCharEstimate();
+      }
+
+      function savePrefs() {
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify({
+            wpm: Number(el.wpmSlider.value),
+            countdown: el.countdownToggle.checked,
+            pauses: el.pausesToggle.checked,
+            newline: el.newlineToggle.checked,
+            typos: el.typoToggle.checked,
+            pin: el.pinInput.value.trim(),
+          }));
+        } catch (_) {}
+      }
+
+      function showToast(msg) {
+        el.toast.textContent = msg;
+        el.toast.classList.add("show");
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => el.toast.classList.remove("show"), 1900);
+      }
+
+      function syncWpmUI() {
+        const wpm = Number(el.wpmSlider.value);
+        el.wpmLabel.textContent = wpm >= 220 ? "Burst (Max)" : `${wpm} WPM`;
+        el.presetBtns.forEach((btn) => {
+          btn.classList.toggle("active", Number(btn.dataset.wpm) === wpm);
+        });
+      }
+
+      function updateCharEstimate() {
+        const len = el.textInput.value.length;
+        const wpm = Number(el.wpmSlider.value);
+        const estSec = len === 0 ? 0 : (wpm >= 220 ? Math.ceil(len * 0.015) : Math.ceil((len / 5) * (60 / wpm)));
+        const label = wpm >= 220 ? "Burst" : `${wpm} WPM`;
+        el.charCount.textContent = `${len} chars · ~${estSec}s at ${label}`;
+      }
+
+      async function apiFetch(path, method = "GET", payload = null) {
+        const headers = {};
+        const pin = el.pinInput.value.trim();
+        if (pin) headers["X-Auth-Pin"] = pin;
+        const opts = { method, headers, cache: "no-store" };
+        if (payload !== null) {
+          headers["Content-Type"] = "application/json";
+          opts.body = JSON.stringify(payload);
+        }
+        const res = await fetch(path, opts);
+        const data = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+        if (res.status === 401 || data.pin_required && !data.ok) {
+          el.pinBox.classList.add("visible");
+        } else if (data.ok) {
+          el.pinBox.classList.remove("visible");
+        }
+        return data;
+      }
+
+      function renderStatus(data) {
+        if (!data || !data.ok) {
+          el.statusDot.className = "dot offline";
+          el.statusTitle.textContent = data && data.pin_required ? "PIN Required" : "PC Unreachable";
+          el.statusMeta.textContent = "check Wi-Fi / ADB";
+          return;
+        }
+
+        serverPaused = Boolean(data.paused);
+        el.pauseBtn.classList.toggle("is-paused", serverPaused);
+        el.pauseBtn.textContent = serverPaused ? "Resume" : "Pause";
+
+        const state = data.state || "idle";
+        el.statusDot.className = `dot ${state}`;
+
+        if (state === "countdown") {
+          el.statusTitle.textContent = `Starting in ${data.countdown_remaining.toFixed(1)}s...`;
+        } else if (state === "paused") {
+          el.statusTitle.textContent = "Paused";
+        } else if (state === "typing") {
+          el.statusTitle.textContent = `Typing (${data.active_job_typed}/${data.active_job_total})`;
+        } else {
+          el.statusTitle.textContent = "Ready to Type";
+        }
+
+        el.statusMeta.textContent = data.remaining_chars > 0
+          ? `${data.remaining_chars} left`
+          : `${data.total_typed_chars || 0} typed`;
+
+        const pct = data.active_job_total > 0
+          ? Math.min(100, Math.round((data.active_job_typed / data.active_job_total) * 100))
+          : 0;
+        el.progressBar.style.width = `${pct}%`;
+      }
+
+      async function pollStatus() {
+        if (document.visibilityState === "hidden") return;
+        try {
+          const data = await apiFetch("/api/status");
+          renderStatus(data);
+        } catch (_) {
+          renderStatus(null);
+        }
+      }
+
+      async function sendText() {
+        const text = el.textInput.value;
+        if (!text && !el.newlineToggle.checked) {
+          showToast("Enter or dictate text first");
+          el.textInput.focus();
+          return;
+        }
+
+        el.sendBtn.disabled = true;
+        try {
+          const data = await apiFetch("/type", "POST", {
+            text,
+            wpm: Number(el.wpmSlider.value),
+            countdown: el.countdownToggle.checked ? 3.0 : 0.0,
+            punctuation_pauses: el.pausesToggle.checked,
+            typo_rate: el.typoToggle.checked ? 0.02 : 0.0,
+            append_newline: el.newlineToggle.checked,
+          });
+          if (!data.ok) {
+            showToast(data.error || "Failed to send");
+            return;
+          }
+          if (text) {
+            lastSentText = text;
+            el.restoreBtn.hidden = false;
+          }
+          el.textInput.value = "";
+          localStorage.removeItem(DRAFT_KEY);
+          updateCharEstimate();
+          renderStatus(data);
+          showToast(el.countdownToggle.checked ? "Countdown started (3s)" : "Queued on PC");
+        } catch (_) {
+          showToast("Connection failed — retry when online");
+          renderStatus(null);
+        } finally {
+          el.sendBtn.disabled = false;
+        }
+      }
+
+      function pushLiveSettings() {
+        savePrefs();
+        clearTimeout(settingsTimer);
+        settingsTimer = setTimeout(async () => {
+          try {
+            const data = await apiFetch("/settings", "POST", {
+              wpm: Number(el.wpmSlider.value),
+              punctuation_pauses: el.pausesToggle.checked,
+              typo_rate: el.typoToggle.checked ? 0.02 : 0.0,
+            });
+            if (data.ok) renderStatus(data);
+          } catch (_) {}
+        }, 120);
+      }
+
+      // Event bindings
+      el.sendBtn.addEventListener("click", sendText);
+
+      el.pauseBtn.addEventListener("click", async () => {
+        try {
+          const data = await apiFetch("/pause", "POST", { paused: !serverPaused });
+          renderStatus(data);
+          showToast(data.paused ? "Paused" : "Resumed");
+        } catch (_) {
+          showToast("Could not reach PC");
+        }
+      });
+
+      el.clearQueueBtn.addEventListener("click", async () => {
+        try {
+          const data = await apiFetch("/clear", "POST", {});
+          renderStatus(data);
+          showToast("Stopped & queue cleared");
+        } catch (_) {
+          showToast("Could not reach PC");
+        }
+      });
+
+      el.wpmSlider.addEventListener("input", () => {
+        syncWpmUI();
+        updateCharEstimate();
+        pushLiveSettings();
+      });
+
+      el.presetBtns.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          el.wpmSlider.value = btn.dataset.wpm;
+          syncWpmUI();
+          updateCharEstimate();
+          pushLiveSettings();
+        });
+      });
+
+      [el.countdownToggle, el.pausesToggle, el.newlineToggle, el.typoToggle].forEach((input) => {
+        input.addEventListener("change", pushLiveSettings);
+      });
+
+      el.textInput.addEventListener("input", () => {
+        updateCharEstimate();
+        try {
+          localStorage.setItem(DRAFT_KEY, el.textInput.value);
+        } catch (_) {}
+      });
+
+      // Ctrl+Enter shortcut if using hardware/tablet keyboard
+      el.textInput.addEventListener("keydown", (ev) => {
+        if ((ev.ctrlKey || ev.metaKey) && ev.key === "Enter") {
+          ev.preventDefault();
+          sendText();
+        }
+      });
+
+      el.clearBoxBtn.addEventListener("click", () => {
+        el.textInput.value = "";
+        localStorage.removeItem(DRAFT_KEY);
+        updateCharEstimate();
+        el.textInput.focus();
+      });
+
+      el.restoreBtn.addEventListener("click", () => {
+        if (!lastSentText) return;
+        el.textInput.value = lastSentText;
+        localStorage.setItem(DRAFT_KEY, lastSentText);
+        updateCharEstimate();
+      });
+
+      el.pasteBtn.addEventListener("click", async () => {
+        if (!navigator.clipboard || !navigator.clipboard.readText) {
+          showToast("Long-press text box -> Paste (HTTP mode)");
+          el.textInput.focus();
+          return;
+        }
+        try {
+          const clip = await navigator.clipboard.readText();
+          if (clip) {
+            const start = el.textInput.selectionStart ?? el.textInput.value.length;
+            const end = el.textInput.selectionEnd ?? el.textInput.value.length;
+            const val = el.textInput.value;
+            el.textInput.value = val.slice(0, start) + clip + val.slice(end);
+            localStorage.setItem(DRAFT_KEY, el.textInput.value);
+            updateCharEstimate();
+          }
+        } catch (_) {
+          showToast("Long-press text box -> Paste");
+          el.textInput.focus();
+        }
+      });
+
+      el.keyBtns.forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          try {
+            const data = await apiFetch("/key", "POST", { key: btn.dataset.key });
+            if (data.ok) renderStatus(data);
+          } catch (_) {
+            showToast("Could not reach PC");
+          }
+        });
+      });
+
+      el.savePinBtn.addEventListener("click", () => {
+        savePrefs();
+        pollStatus();
+      });
+
+      // Stateless recovery when returning to Android Edge after switching apps
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") pollStatus();
+      });
+
+      loadPrefs();
+      pollStatus();
+      setInterval(pollStatus, 900);
+    })();
+  </script>
+</body>
+</html>
