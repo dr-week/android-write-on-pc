@@ -1,84 +1,99 @@
 # Android Write on PC
 
-Use **Microsoft Edge on Android** (zero Android app install required) as a thumb-friendly remote keyboard controller that types **anywhere on Windows** (Chrome, Word, Notepad, IDEs) with realistic human keystroke cadence.
-
-- **Edge as Your Native Mobile UI:** Open the pairing link in Android Edge, tap **`⋯` → `Add to phone`** to pin a full-screen shortcut on your home screen, and use your regular Android keyboard's built-in **microphone button** for voice-to-text or standard copy-paste.
-- **Zero Background Disconnects:** Stateless HTTP `POST` transfers whole paragraphs into a Windows-side queue in milliseconds—switch apps or lock your phone freely while Windows finishes typing.
+Type **anywhere on Windows** (Chrome, Word, Notepad, VS Code) straight from **Microsoft Edge on Android** — with **zero Android app install**, realistic human typing cadence, voice-to-text (via your phone keyboard mic), copy-paste, and a QR code that works even when your phone is on 4G/5G mobile data.
 
 ---
 
-## Zero-App Connection Options (No Manual IP Typing)
+## How to Install (Windows 10 / 11 + Android Edge)
 
-| Method | How to Launch on Windows | Works Across Different Networks (4G/5G)? | Bypasses Firewall & Router Blocks? | Best For |
+### Step 1 — Get the Project on Windows
+
+**Option A: Download ZIP (No Git needed)**
+1. Open [github.com/dr-week/android-write-on-pc](https://github.com/dr-week/android-write-on-pc).
+2. Click the green **`<> Code`** button → **`Download ZIP`**.
+3. Right-click the downloaded ZIP → **`Extract All...`** (extract to a normal folder like `Desktop\android-write-on-pc`).
+
+**Option B: Git Clone**
+```powershell
+git clone https://github.com/dr-week/android-write-on-pc.git
+cd android-write-on-pc
+```
+
+### Step 2 — Run the One-Click Installer
+
+1. Double-click **`install_windows.bat`**.
+2. Wait ~30 seconds — it automatically:
+   - Finds real **Python 3.9+** (skips Microsoft Store stubs, and offers to install Python 3.12 via `winget` if missing).
+   - Creates `.venv` and installs `pynput`, `pystray`, `Pillow`, and `qrcode`.
+   - Downloads standalone **`cloudflared.exe`** into `.\bin\` (no Admin UAC, no WinGet, no Cloudflare account needed).
+   - Optionally creates a **Desktop shortcut** (`Keyboard Bridge (QR Tunnel)`) and adds the Windows Firewall rule (only needed for local Wi-Fi mode).
+   - Runs a quick self-test (`server.py --self-test`) to confirm everything is ready.
+
+> **SmartScreen popup?** If Windows shows *"Windows protected your PC"*, click **`More info` → `Run anyway`**.
+
+### Step 3 — Start & Pair Your Android Phone (Zero Android App)
+
+1. Double-click **`start_tunnel_headless.bat`** *(recommended — works on 4G/5G & any Wi-Fi)*.
+   - A QR code window pops up automatically (runs silently via `pythonw.exe` with no console window).
+   - Double-clicking `start_tunnel_headless.bat` again while it's running simply **re-opens the QR code**.
+2. Point your **Android camera** at the QR code and tap the link to open it in **Microsoft Edge**.
+   - It unlocks automatically with your session's **4-digit PIN**, and the QR window on your PC **closes itself** as soon as your phone connects.
+3. *(Optional)* In Android Edge, tap **`⋯` → `Add to phone`** to pin a full-screen shortcut on your home screen.
+
+### Step 4 — Stop Anytime
+
+Double-click **`stop.bat`** (or right-click the **Keyboard Bridge** icon inside the Windows `^` tray overflow → **`Exit`**). This cleanly stops the server, tray icon, global hotkeys, and `cloudflared.exe`.
+
+---
+
+## Which Launcher Should I Use?
+
+| Script | Mode | Works on 4G/5G Mobile Data? | Needs Firewall Rule? | Notes |
 | :--- | :--- | :---: | :---: | :--- |
-| **Cloudflare Quick Tunnel + Tray QR** *(Most Reliable)* | Double-click **`start_tunnel_headless.bat`** (`server.py --tunnel --show-qr`) | **Yes** (phone on 4G/5G, PC on Wi-Fi) | **Yes** (outbound HTTPS `trycloudflare.com`, binds `127.0.0.1`) | Zero network/firewall setup anywhere (auto-protected by 4-digit PIN) |
-| **Local Wi-Fi + Tray QR / `.local`** | Double-click **`start_headless.bat`** (right-click tray → `Show QR Code`) | No (same Wi-Fi / hotspot) | Needs 1-time `setup_firewall.bat` | Daily home Wi-Fi (`http://<pc>.local:8000` fixed bookmark) |
-| **USB Cable (`adb reverse`)** | Double-click **`start_usb_adb.bat`** → open `http://localhost:8000` in Edge | N/A (wired USB) | **Yes** (loopback tunnel) | 100% wired reliability with USB Debugging |
+| **`start_tunnel_headless.bat`** *(Recommended)* | Cloudflare Quick Tunnel + QR | **Yes** | **No** (binds `127.0.0.1`) | Auto 4-digit PIN, bypasses router/firewall blocks |
+| **`start_headless.bat`** | Local Wi-Fi + QR / `.local` | No (same Wi-Fi / hotspot) | Yes (run **`setup_firewall.bat`** once) | Fixed bookmark: `http://<pc-name>.local:8000` |
+| **`start_usb_adb.bat`** | Wired USB (`adb reverse`) | N/A (USB cable) | **No** | Auto-downloads `adb.exe` & opens `http://localhost:8000` |
+| **`stop.bat`** | Clean shutdown | — | — | Stops `pythonw.exe`, tray icon, & `cloudflared.exe` |
 
 ---
 
-## Quick Start (Windows — One-Click Setup)
+## Features & Controls
 
-### 1. Double-Click **`install_windows.bat`** (One-Time)
+### Android Edge Mobile UI
+- **Live Connection Pill:** Blue (`Connected`), orange (`Connected · Typing` / `Paused` / `Starting 3.0s`), red (`Disconnected`). Pings every 3 seconds and reconnects immediately when you switch back from another app.
+- **One-Thumb Layout:** Large top text box (tap for paste or Android keyboard mic dictation) + oversized **`Send to Queue`**, **`Pause / Resume`**, and **`Clear`** buttons.
+- **Plain Speed Presets:** **`Very Slow`** (`38 WPM`), **`Human`** (`65 WPM`), and **`Quick`** (`105 WPM`), plus a custom WPM slider (`25–220 WPM`) in **`Quick PC Keys & Fine-Tune`**.
+- **1-Line Live Queue Strip:** Displays the exact sentence currently being typed on Windows and remaining character count.
+- **Chat App Support:** Toggle **`Shift+Enter Lines (Chat Apps)`** so newlines inside ChatGPT, Slack, Teams, or Discord don't submit early.
 
-This automatically:
-1. Detects real **Python 3.9+** (ignoring Microsoft Store stubs) and offers to install Python 3.12 via `winget` if missing.
-2. Creates `.venv` and installs `pynput`, `pystray`, `Pillow`, and `qrcode`.
-3. Downloads standalone **`cloudflared.exe`** directly into `.\bin\` (zero Admin UAC / zero WinGet / zero Cloudflare account needed).
-4. Optionally creates a **Desktop shortcut** (`Keyboard Bridge (QR Tunnel)`) and adds the **Windows Firewall rule** for local Wi-Fi mode.
-5. Runs `server.py --self-test` to verify everything works before you launch.
-
-*(Skipping straight to `start_tunnel_headless.bat`, `start_headless.bat`, or `start_usb_adb.bat` on a fresh PC also auto-launches `install_windows.bat` for you!)*
-
-### 2. Launch Headless & Scan QR
-
-- **Cloudflare Quick Tunnel Mode (Works on 4G/5G & Isolated Wi-Fi):**
-  Double-click **`start_tunnel_headless.bat`**.
-  - `server.py` binds locally to `127.0.0.1:8000` (zero Windows Firewall prompt), starts `cloudflared tunnel --url http://127.0.0.1:8000` silently in the background, generates a random **4-digit security PIN**, and pops up the QR code (`https://<random>.trycloudflare.com/?pin=XXXX`).
-  - Double-clicking `start_tunnel_headless.bat` again while it's already running simply **re-opens the QR popup** (no duplicate background processes!).
-  - Scan with your Android camera → opens directly in Edge, unlocks with the PIN automatically, and **auto-closes the QR window on your PC** before screen sharing starts.
-
-- **Local Wi-Fi Mode:**
-  Double-click **`start_headless.bat`**, click the Windows taskbar overflow arrow (`^`), right-click **Keyboard Bridge** → **`Show QR Code`**, and scan.
-
-- **USB Cable Mode:**
-  Double-click **`start_usb_adb.bat`** (auto-discovers or downloads Google `adb.exe`, starts the headless server, and runs `adb reverse tcp:8000 tcp:8000`).
-
-- **Clean Shutdown Anytime:**
-  Double-click **`stop.bat`** (gracefully stops the HTTP server, tray icon, global hotkeys, and `cloudflared.exe`).
+### Windows Stealth & Safety Guards
+- **Hidden Tray Icon:** Right-click menu has 4 plain items: **`Show QR Code`**, **`Pause / Resume`**, **`Emergency Clear`**, and **`Exit`**. Drag it into Windows' `^` tray overflow.
+- **Silent Global Hotkeys:** `Ctrl + Alt + P` (pause/resume) and `Ctrl + Alt + X` (emergency stop & clear).
+- **3-Second Focus Delay:** Gives you time to click into Chrome/Word/Notepad after tapping Send.
+- **Double-Tap Duplicate Guard:** Clears the phone text box on send, locks the Send button for 1 second, and deduplicates identical back-to-back requests server-side.
+- **Smart Text Cleaner:** Converts curly quotes (`“` `”` `‘` `’`), em/en-dashes (`—` `–`), fractions (`½` → `1/2`), math symbols (`≠` → `!=`, `≤`, `≥`, `×`, `÷`, `→`), currency, accented/European letters (`ß`, `ø`, `ł`), and non-breaking spaces to clean keyboard characters; strips unsupported emojis; maps line breaks cleanly to `Enter`.
+- **Screen-Off Safe:** Stateless HTTP `POST` transfers whole paragraphs to the Windows queue immediately — lock your phone or switch apps freely while Windows finishes typing.
 
 ---
 
-## User-Friendly Polish & Failure Guards
+## Troubleshooting
 
-- **Live Connection Pill:** Status dot at the top of Android Edge (`Connected` in blue, `Connected · Typing` in orange, `Disconnected` in red) pings the PC every 3 seconds (and immediately on returning to Edge).
-- **One-Thumb Layout:** Large top text box followed by three oversized buttons: **`Send to Queue`**, **`Pause / Resume`**, and **`Clear`**.
-- **Plain Speed Toggles:** **`Very Slow`** (38 WPM, reading/switching apps), **`Human`** (65 WPM, steady natural pace), and **`Quick`** (105 WPM), plus a collapsible custom WPM slider.
-- **1-Line Live Queue Strip:** Shows the active sentence being typed on Windows and remaining character count so you never need to glance at your PC screen.
-- **Windows Stealth Tray (`tray_qr.py`):** Minimal 4-option right-click menu (`Show QR Code`, `Pause / Resume`, `Emergency Clear`, `Exit`). Drag the icon inside Windows' hidden `^` tray overflow.
-- **3s Focus Delay & Panic Hotkeys:** Default 3-second start delay plus silent global hotkeys (`Ctrl+Alt+P` to pause/resume, `Ctrl+Alt+X` to clear).
-- **Double-Tap Duplicate Guard:** Clears the phone text box immediately on send, locks the Send button for 1 second, and deduplicates identical back-to-back payloads on the server.
-- **Smart Dirty-Text Cleaner:** Converts curly quotes (`“` `”` `‘` `’`), em/en-dashes (`—` `–`), ellipses (`…`), bullets, accented letters, and non-breaking spaces to clean keyboard characters, strips unsupported emojis, and maps line breaks cleanly to `Enter`.
+| Problem | Fix |
+| :--- | :--- |
+| **Nothing happens when double-clicking `start_*.bat`** | Check `logs\server.log` inside the repo folder, or re-run `install_windows.bat`. |
+| **Phone can't connect in Local Wi-Fi mode** | Run **`setup_firewall.bat`** once, or switch to **`start_tunnel_headless.bat`** (works over 4G/5G and isolated Wi-Fi). |
+| **Typing does nothing inside a window** | Windows blocks non-Admin apps from typing into Administrator windows (UIPI). Run Chrome/Notepad as a standard (non-Admin) user. |
+| **Want to re-open the QR code** | Double-click `start_tunnel_headless.bat` again, or right-click the tray icon inside `^` → **`Show QR Code`**. |
+| **USB mode says `device unauthorized`** | Unlock your phone, confirm **Developer Options → USB Debugging** is ON, and tap **Allow** on the prompt. |
 
 ---
 
 ## Pre-Flight Check & Test Routine
 
-1. **Verify Headless Startup & Tray Stealth** *(Before screen share)*
-   - Launch `start_tunnel_headless.bat` (or `start_headless.bat`) and drag the tray icon into the hidden taskbar overflow (`^`).
-   - *Verification:* No console window appears on the taskbar or in `Alt+Tab`, and the icon stays hidden unless you click `^`.
-
-2. **Test Pairing & App-Switching Resilience** *(Android Edge)*
-   - Scan the QR code in Android Edge, verify the status pill shows **`Connected`**, switch to another phone app for 15 seconds, then switch back.
-   - *Verification:* The QR window auto-closed on your PC upon scan, and Edge's status pill reconnects automatically within 3 seconds without a page refresh.
-
-3. **Run a Dirty-Text Stress Test in Notepad** *(2 min)*
-   - Copy a multi-line paragraph with curly quotes, an em-dash, emojis, and a blank line from another phone app, paste into Edge, and tap **`Send to Queue`** while focused in Windows Notepad.
-   - *Verification:* Every line break, comma, dash, and quote types cleanly at your chosen pace with natural pauses and zero skipped characters.
-
-4. **Test Emergency Pause & Focus Recovery** *(1 min)*
-   - Queue a long paragraph, wait for typing to start in Chrome, tap **`Pause / Resume`** on your phone (and separately test `Ctrl+Alt+P` on Windows), click back into the target box, and tap Resume.
-   - *Verification:* Typing freezes immediately on both triggers and resumes from the exact next character without duplicating or losing words.
+1. **Verify Headless Startup & Tray Stealth** — Launch `start_tunnel_headless.bat` and drag the icon into Windows' hidden `^` tray overflow. Confirm no console window appears on the taskbar or in `Alt+Tab`.
+2. **Test Pairing & App Switching** — Scan the QR code in Android Edge, verify **`Connected`**, switch to another app for 15 seconds, and return. Confirm the QR window auto-closed and Edge reconnects within 3 seconds.
+3. **Dirty-Text Stress Test in Notepad** — Copy a multi-line paragraph containing curly quotes, `—`, `½`, `≠`, `→`, emojis, and a blank line; paste into Edge and send to Notepad. Confirm clean spacing, quotes, symbols, and line breaks.
+4. **Pause & Hotkey Recovery** — Start typing a long paragraph, hit **`Pause / Resume`** on your phone (and test `Ctrl+Alt+P` on Windows), refocus your target box, and resume from the exact next character.
 
 ---
 
@@ -93,8 +108,10 @@ This automatically:
 | `--port` | `8000` | Local HTTP port |
 | `--wpm` | `65` | Initial typing speed in words per minute |
 | `--show-qr` | `False` | Pop up the auto-closing QR code window immediately on launch |
+| `--replace` | `False` | Replace any already-running instance on the same port |
 | `--no-tray` | `False` | Disable Windows system tray icon |
 | `--no-hotkeys` | `False` | Disable global Windows hotkeys (`Ctrl+Alt+P`, `Ctrl+Alt+X`) |
+| `--self-test` | `False` | Run fast built-in verification check and exit |
 | `--dry-run` | `False` | Capture keystrokes in memory without OS injection (for testing) |
 
 ---
