@@ -7,17 +7,17 @@ Provides:
    - Emergency Clear
    - Exit
 2. Auto-closing borderless QR code popup via built-in `tkinter` + `qrcode`:
-   - Detects current LAN IP dynamically every time "Show QR Code" is clicked
-     (handles DHCP IP changes automatically).
-   - Also displays the fixed `http://<hostname>.local:<port>` mDNS bookmark hint.
+   - Prefers the live Cloudflare Quick Tunnel HTTPS URL (`https://*.trycloudflare.com`)
+     when `--tunnel` is active so Android Edge connects across 4G/5G or isolated Wi-Fi
+     with zero firewall setup; otherwise detects current LAN IP dynamically on every open.
+   - Embeds the 4-digit PIN (`/?pin=XXXX`) directly in the QR code so scanning unlocks
+     Edge automatically while blocking any unauthorized internet visitors.
    - Closes automatically the instant the Android phone loads the page
-     (tracks remote client counter on the HTTP server) OR on a single click / Esc.
-   - Falls back cleanly to opening `/qr` in the local browser if `tkinter` is absent.
+     (tracks pairing counter on the HTTP server) OR on a single click / Esc.
 """
 
 from __future__ import annotations
 
-import io
 import logging
 import socket
 import threading
@@ -58,10 +58,18 @@ def get_mdns_hostname() -> str:
     return f"{base.lower()}.local"
 
 
-def build_pairing_url(port: int, pin: Optional[str] = None, ip: Optional[str] = None) -> str:
-    """Construct the phone pairing URL with current LAN IP (and optional PIN query)."""
-    host_ip = ip or detect_primary_lan_ip()
-    base = f"http://{host_ip}:{port}"
+def build_pairing_url(
+    port: int,
+    pin: Optional[str] = None,
+    ip: Optional[str] = None,
+    base_url: Optional[str] = None,
+) -> str:
+    """Construct the phone pairing URL (Cloudflare HTTPS tunnel or local LAN IP + PIN)."""
+    if base_url:
+        base = base_url.rstrip("/")
+    else:
+        host_ip = ip or detect_primary_lan_ip()
+        base = f"http://{host_ip}:{port}"
     if pin:
         return f"{base}/?pin={pin}"
     return base
@@ -110,27 +118,21 @@ def build_tray_icon_image(paused: bool = False):
     img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    # Subtle dark slate rounded badge so it blends quietly in Windows tray overflow (^)
     bg = (245, 158, 11, 235) if paused else (30, 41, 59, 235)
     fg = (15, 23, 42, 255) if paused else (226, 232, 240, 255)
-    draw.rounded_rectangle((6, 12, 58, 52), radius=9, fill=bg, outline=(100, 116, 139, 220), width=2)
+    draw.rounded_rectangle(
+        (6, 12, 58, 52), radius=9, fill=bg, outline=(100, 116, 139, 220), width=2
+    )
 
-    # Minimal keyboard keycap dots
     for row_y in (22, 31):
         for col_x in (15, 25, 35, 45):
             draw.rectangle((col_x, row_y, col_x + 5, row_y + 5), fill=fg)
-    # Spacebar
     draw.rectangle((20, 41, 44, 45), fill=fg)
     return img
 
 
 class QRPopupController:
-    """Thread-safe auto-closing QR code popup window.
-
-    Runs its own lightweight Tkinter event loop when opened, polling `get_pair_epoch()`
-    every 200 ms so the window closes automatically the moment the phone connects,
-    or immediately on any mouse click / Escape key.
-    """
+    """Thread-safe auto-closing QR code popup window."""
 
     def __init__(
         self,
@@ -138,10 +140,12 @@ class QRPopupController:
         port: int,
         pin: Optional[str],
         get_pair_epoch: Callable[[], int],
+        get_tunnel_url: Optional[Callable[[], Optional[str]]] = None,
     ) -> None:
         self._port = port
         self._pin = pin
         self._get_pair_epoch = get_pair_epoch
+        self._get_tunnel_url = get_tunnel_url or (lambda: None)
         self._lock = threading.Lock()
         self._is_open = False
 
@@ -155,14 +159,27 @@ class QRPopupController:
         thread.start()
 
     def _run_window(self) -> None:
-        url = build_pairing_url(self._port, pin=self._pin)
-        mdns_url = f"http://{get_mdns_hostname()}:{self._port}"
+        tunnel_url = self._get_tunnel_url()
+        qr_target_url = build_pairing_url(
+            self._port, pin=self._pin, base_url=tunnel_url
+        )
+        display_url = tunnel_url or f"http://{detect_primary_lan_ip()}:{self._port}"
+        sub_label = (
+            f"Cloudflare HTTPS Tunnel • PIN: {self._pin}"
+            if (tunnel_url and self._pin)
+            else (
+                "Cloudflare HTTPS Tunnel (works on 4G/5G & any Wi-Fi)"
+                if tunnel_url
+                else f"Bookmarkable: http://{get_mdns_hostname()}:{self._port}"
+                + (f" • PIN: {self._pin}" if self._pin else "")
+            )
+        )
         start_epoch = self._get_pair_epoch()
 
         try:
             import tkinter as tk
 
-            matrix = build_qr_matrix(url)
+            matrix = build_qr_matrix(qr_target_url)
             root = tk.Tk()
             root.title("Scan with Android Camera")
             root.configure(bg="#0b0f19")
@@ -175,16 +192,21 @@ class QRPopupController:
             container = tk.Frame(root, bg="#0b0f19", padx=22, pady=18)
             container.pack()
 
+            heading = (
+                "Scan to Pair (Cloudflare HTTPS)"
+                if tunnel_url
+                else "Scan to Pair Android Edge"
+            )
             title_lbl = tk.Label(
                 container,
-                text="Scan to Pair Android Edge",
+                text=heading,
                 fg="#f1f5f9",
                 bg="#0b0f19",
                 font=("Segoe UI", 13, "bold"),
             )
             title_lbl.pack(pady=(0, 10))
 
-            cell = 7
+            cell = 6 if len(matrix) > 37 else 7
             qr_px = len(matrix) * cell
             canvas = tk.Canvas(
                 container,
@@ -204,21 +226,21 @@ class QRPopupController:
 
             url_lbl = tk.Label(
                 container,
-                text=url,
+                text=display_url,
                 fg="#60a5fa",
                 bg="#0b0f19",
-                font=("Consolas", 10, "bold"),
+                font=("Consolas", 9, "bold"),
             )
             url_lbl.pack(pady=(10, 2))
 
-            mdns_lbl = tk.Label(
+            sub_lbl = tk.Label(
                 container,
-                text=f"Bookmarkable: {mdns_url}",
+                text=sub_label,
                 fg="#94a3b8",
                 bg="#0b0f19",
                 font=("Segoe UI", 9),
             )
-            mdns_lbl.pack(pady=(0, 8))
+            sub_lbl.pack(pady=(0, 8))
 
             hint_lbl = tk.Label(
                 container,
@@ -235,8 +257,7 @@ class QRPopupController:
                 except Exception:
                     pass
 
-            # Single-click anywhere or Esc closes immediately
-            for widget in (root, container, title_lbl, canvas, url_lbl, mdns_lbl, hint_lbl):
+            for widget in (root, container, title_lbl, canvas, url_lbl, sub_lbl, hint_lbl):
                 widget.bind("<Button-1>", close_popup)
             root.bind("<Escape>", close_popup)
 
@@ -247,7 +268,6 @@ class QRPopupController:
                     return
                 root.after(200, check_phone_connected)
 
-            # Center on screen
             root.update_idletasks()
             w = root.winfo_width()
             h = root.winfo_height()

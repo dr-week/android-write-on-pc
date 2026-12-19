@@ -508,7 +508,7 @@
     </header>
 
     <div id="pinBox" class="pin-box">
-      <input id="pinInput" type="password" inputmode="numeric" placeholder="Enter PC PIN" autocomplete="off" />
+      <input id="pinInput" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="8" placeholder="4-digit PIN (or scan Tray QR)" autocomplete="off" />
       <button id="savePinBtn" class="btn-mini" type="button">Unlock</button>
     </div>
 
@@ -1016,6 +1016,14 @@
       el.savePinBtn.addEventListener("click", () => {
         savePrefs();
         pollStatus();
+      });
+
+      el.pinInput.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          savePrefs();
+          pollStatus();
+        }
       });
 
       // Instant reconnect ping when returning to Edge after app-switching or unlocking phone
