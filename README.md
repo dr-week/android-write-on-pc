@@ -116,6 +116,39 @@ Double-click **`stop.bat`** (or right-click the **Keyboard Bridge** icon inside 
 
 ---
 
+## Control via MCP (Claude Desktop / Cursor / VS Code / Antigravity)
+
+The repo includes a zero-dependency **Model Context Protocol (MCP)** stdio server ([`mcp_server.py`](mcp_server.py)) that lets AI agents control typing, speed, pause/resume, clear, special keys, status, and the QR code popup directly.
+
+**Available MCP Tools:**
+- `get_status` — Live state (`idle` / `countdown` / `typing` / `paused`), WPM, remaining chars, and sentence preview
+- `type_text` — Queue text with human cadence (`text`, `wpm`, `countdown`, `punctuation_pauses`, `typo_rate`, `clean_text`, `shift_enter_newlines`, `append_newline`)
+- `pause_or_resume` — Pause, resume, or toggle typing
+- `clear_queue` — Abort typing and clear all queued jobs
+- `update_settings` — Live-adjust typing cadence mid-stream
+- `press_key` — Send special keys (`backspace`, `enter`, `tab`, `space`, `esc`, arrows, etc.)
+- `show_qr_code` — Pop open the local PC QR pairing window
+
+**Example MCP Client Config (`claude_desktop_config.json` / `.cursor/mcp.json` / MCP settings):**
+
+```json
+{
+  "mcpServers": {
+    "android-write-on-pc": {
+      "command": "C:\\path\\to\\android-write-on-pc\\.venv\\Scripts\\python.exe",
+      "args": [
+        "C:\\path\\to\\android-write-on-pc\\mcp_server.py",
+        "--url",
+        "http://127.0.0.1:8000"
+      ]
+    }
+  }
+}
+```
+*(If using `--tunnel` or `--pin`, add `"--pin", "1234"` to `args` or set `AWOPC_PIN` in `env`.)*
+
+---
+
 ## Running Tests
 
 ```bash
